@@ -1,0 +1,421 @@
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterator
+
+from app.config import settings
+
+DEFAULT_PLANS = [
+    ("1-day", "1 Day", 1, 49.0, 0.99, "Low-Risk Pass", 1),
+    ("weekly", "Weekly", 7, 99.0, 1.49, "", 2),
+    ("monthly", "Monthly", 30, 199.0, 2.99, "Most Popular", 3),
+    ("6-months", "6 Months", 180, 499.0, 7.99, "", 4),
+    ("yearly", "Yearly", 365, 799.0, 11.99, "Best Value", 5),
+]
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
+    return f"{salt}${digest}"
+
+
+def verify_password(password: str, stored: str | None) -> bool:
+    if not stored or "$" not in stored:
+        return False
+    salt, expected = stored.split("$", 1)
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
+    return hmac.compare_digest(actual, expected)
+
+
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(str(settings.db_path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with get_conn() as conn:
+        cur = conn.cursor()
+        cur.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                password_hash TEXT,
+                auth_provider TEXT NOT NULL DEFAULT 'email',
+                google_sub TEXT,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS plans (
+                id TEXT PRIMARY KEY,
+                slug TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                duration_days INTEGER NOT NULL,
+                price_inr REAL NOT NULL,
+                price_usd REAL NOT NULL,
+                badge TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                plan_id TEXT NOT NULL,
+                plan_name TEXT NOT NULL,
+                starts_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                amount_paid REAL NOT NULL,
+                currency TEXT NOT NULL,
+                gateway TEXT NOT NULL,
+                payment_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS payment_orders (
+                order_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                plan_id TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                amount REAL NOT NULL,
+                gateway TEXT NOT NULL,
+                status TEXT NOT NULL,
+                gateway_order_id TEXT,
+                created_at TEXT NOT NULL,
+                paid_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS daily_usage (
+                user_id TEXT NOT NULL,
+                usage_date TEXT NOT NULL,
+                clips_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, usage_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS clip_history (
+                job_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                video_title TEXT NOT NULL,
+                video_id TEXT NOT NULL,
+                thumbnail TEXT NOT NULL,
+                format TEXT NOT NULL,
+                quality TEXT NOT NULL,
+                aspect_ratio TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                results_json TEXT NOT NULL DEFAULT '[]',
+                zip_download_url TEXT,
+                downloaded_count INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+
+        # Seed default paid plans if empty
+        existing_plans = cur.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
+        if existing_plans == 0:
+            for slug, name, days, inr, usd, badge, order in DEFAULT_PLANS:
+                cur.execute(
+                    """
+                    INSERT INTO plans (id, slug, name, duration_days, price_inr, price_usd, badge, sort_order, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (slug, slug, name, days, inr, usd, badge, order),
+                )
+
+        # Seed fair-use settings
+        cur.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
+            ("daily_clip_limit", str(settings.default_daily_clip_limit)),
+        )
+        cur.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
+            ("max_clip_duration_seconds", str(settings.default_max_clip_duration_seconds)),
+        )
+
+        # Seed default admin user if not exists
+        admin_row = cur.execute("SELECT id FROM users WHERE email = ?", (settings.default_admin_email.lower(),)).fetchone()
+        if not admin_row:
+            cur.execute(
+                """
+                INSERT INTO users (id, email, name, password_hash, auth_provider, is_admin, created_at)
+                VALUES (?, ?, ?, ?, 'email', 1, ?)
+                """,
+                (
+                    f"usr_{secrets.token_hex(8)}",
+                    settings.default_admin_email.lower(),
+                    "Cliper Admin",
+                    hash_password(settings.default_admin_password),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+
+def get_fair_use_settings() -> dict[str, int]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+    data = {r["key"]: r["value"] for r in rows}
+    return {
+        "daily_clip_limit": int(data.get("daily_clip_limit", settings.default_daily_clip_limit)),
+        "max_clip_duration_seconds": int(
+            data.get("max_clip_duration_seconds", settings.default_max_clip_duration_seconds)
+        ),
+    }
+
+
+def update_fair_use_settings(daily_clip_limit: int, max_clip_duration_seconds: int) -> dict[str, int]:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+            ("daily_clip_limit", str(daily_clip_limit)),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+            ("max_clip_duration_seconds", str(max_clip_duration_seconds)),
+        )
+    return {
+        "daily_clip_limit": daily_clip_limit,
+        "max_clip_duration_seconds": max_clip_duration_seconds,
+    }
+
+
+def list_plans(include_inactive: bool = False) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if include_inactive:
+            rows = conn.execute("SELECT * FROM plans ORDER BY sort_order ASC").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM plans WHERE is_active = 1 ORDER BY sort_order ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_plan(plan_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM plans WHERE id = ? OR slug = ?", (plan_id, plan_id)).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_id(user_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE email = ?", (email.lower().strip(),)).fetchone()
+    return dict(row) if row else None
+
+
+def get_subscription_summary(user_id: str) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    fair_use = get_fair_use_settings()
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM subscriptions
+            WHERE user_id = ?
+            ORDER BY expires_at DESC
+            """,
+            (user_id,),
+        ).fetchall()
+        usage_row = conn.execute(
+            "SELECT clips_count FROM daily_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, today),
+        ).fetchone()
+
+    clips_used_today = int(usage_row["clips_count"]) if usage_row else 0
+    latest = dict(rows[0]) if rows else None
+
+    if not latest:
+        return {
+            "has_active_plan": False,
+            "status": "none",
+            "plan_id": None,
+            "plan_name": None,
+            "expires_at": None,
+            "days_remaining": 0,
+            "clips_used_today": clips_used_today,
+            "daily_clip_limit": fair_use["daily_clip_limit"],
+            "max_clip_duration_seconds": fair_use["max_clip_duration_seconds"],
+        }
+
+    expires_dt = datetime.fromisoformat(latest["expires_at"])
+    if expires_dt.tzinfo is None:
+        expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+
+    is_active = expires_dt > now
+    seconds_left = max(0, (expires_dt - now).total_seconds())
+    days_remaining = int((seconds_left + 86399) // 86400) if is_active else 0
+
+    return {
+        "has_active_plan": is_active,
+        "status": "active" if is_active else "expired",
+        "plan_id": latest["plan_id"],
+        "plan_name": latest["plan_name"],
+        "expires_at": latest["expires_at"],
+        "days_remaining": days_remaining,
+        "clips_used_today": clips_used_today,
+        "daily_clip_limit": fair_use["daily_clip_limit"],
+        "max_clip_duration_seconds": fair_use["max_clip_duration_seconds"],
+    }
+
+
+def activate_or_extend_subscription(
+    user_id: str,
+    plan: dict[str, Any],
+    currency: str,
+    amount_paid: float,
+    gateway: str,
+    payment_id: str,
+) -> dict[str, Any]:
+    """Activate a new plan, or extend the existing end date if a plan is already active."""
+    now = datetime.now(timezone.utc)
+    current = get_subscription_summary(user_id)
+
+    base_dt = now
+    if current["has_active_plan"] and current["expires_at"]:
+        prev_exp = datetime.fromisoformat(current["expires_at"])
+        if prev_exp.tzinfo is None:
+            prev_exp = prev_exp.replace(tzinfo=timezone.utc)
+        if prev_exp > now:
+            base_dt = prev_exp
+
+    new_expires = base_dt + timedelta(days=int(plan["duration_days"]))
+    sub_id = f"sub_{secrets.token_hex(8)}"
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO subscriptions (
+                id, user_id, plan_id, plan_name, starts_at, expires_at,
+                status, amount_paid, currency, gateway, payment_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
+            """,
+            (
+                sub_id,
+                user_id,
+                plan["id"],
+                plan["name"],
+                now.isoformat(),
+                new_expires.isoformat(),
+                amount_paid,
+                currency,
+                gateway,
+                payment_id,
+                now.isoformat(),
+            ),
+        )
+    return get_subscription_summary(user_id)
+
+
+def increment_daily_usage(user_id: str, clip_count: int) -> int:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT clips_count FROM daily_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, today),
+        ).fetchone()
+        current = int(row["clips_count"]) if row else 0
+        new_total = current + clip_count
+        conn.execute(
+            "INSERT OR REPLACE INTO daily_usage (user_id, usage_date, clips_count) VALUES (?, ?, ?)",
+            (user_id, today, new_total),
+        )
+    return new_total
+
+
+def upsert_clip_history(
+    job_id: str,
+    user_id: str,
+    video_title: str,
+    video_id: str,
+    thumbnail: str,
+    fmt: str,
+    quality: str,
+    aspect_ratio: str,
+    created_at: str,
+    expires_at: str,
+    results: list[dict[str, Any]] | None = None,
+    zip_download_url: str | None = None,
+) -> None:
+    with get_conn() as conn:
+        existing = conn.execute("SELECT downloaded_count FROM clip_history WHERE job_id = ?", (job_id,)).fetchone()
+        dl_count = int(existing["downloaded_count"]) if existing else 0
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO clip_history (
+                job_id, user_id, video_title, video_id, thumbnail, format,
+                quality, aspect_ratio, created_at, expires_at, results_json,
+                zip_download_url, downloaded_count
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                user_id,
+                video_title,
+                video_id,
+                thumbnail,
+                fmt,
+                quality,
+                aspect_ratio,
+                created_at,
+                expires_at,
+                json.dumps(results or []),
+                zip_download_url,
+                dl_count,
+            ),
+        )
+
+
+def mark_clip_downloaded(job_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE clip_history SET downloaded_count = downloaded_count + 1 WHERE job_id = ?",
+            (job_id,),
+        )
+
+
+def get_user_clip_history(user_id: str) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM clip_history WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
+            (user_id,),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["results"] = json.loads(item.pop("results_json", "[]"))
+        except Exception:
+            item["results"] = []
+        out.append(item)
+    return out
+
+
+def get_clip_owner(job_id: str) -> str | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT user_id FROM clip_history WHERE job_id = ?", (job_id,)).fetchone()
+    return row["user_id"] if row else None

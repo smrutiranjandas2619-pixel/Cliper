@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: cliper
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/health
+    # Upgrade to plan: starter + uncomment disk below for persistent SQLite storage across restarts:
+    # plan: starter
+    # disk:
+    #   name: cliper-data
+    #   mountPath: /app/data
+    #   sizeGB: 10
+    envVars:
+      - key: DB_PATH
+        value: /tmp/cliper.db
+      - key: TEMP_DIR
+        value: /tmp/tmp_clips
+      - key: FILE_TTL_MINUTES
+        value: "60"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEFAULT_ADMIN_EMAIL
+        value: admin@cliper.app
+      - key: DEFAULT_ADMIN_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
