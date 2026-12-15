@@ -28,14 +28,14 @@ services:
       - key: CORS_ORIGINS
         value: "*"
       - key: RAZORPAY_KEY_ID
-        sync: false
+        value: ""
       - key: RAZORPAY_KEY_SECRET
-        sync: false
+        value: ""
       - key: RAZORPAY_WEBHOOK_SECRET
-        sync: false
+        value: ""
       - key: STRIPE_SECRET_KEY
-        sync: false
+        value: ""
       - key: STRIPE_WEBHOOK_SECRET
-        sync: false
+        value: ""
       - key: GOOGLE_CLIENT_ID
-        sync: false
+        value: ""
