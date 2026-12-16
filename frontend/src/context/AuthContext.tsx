@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import {
+  ApiError,
   fetchMe,
   fetchPlans,
   getStoredToken,
@@ -95,8 +96,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const me = await fetchMe();
       setUser(me.user);
       setSubscription(me.subscription);
-    } catch {
-      clearAuthSession();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        clearAuthSession();
+      }
     } finally {
       setLoadingAuth(false);
     }
