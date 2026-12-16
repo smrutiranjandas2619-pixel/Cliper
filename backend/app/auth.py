@@ -217,6 +217,29 @@ async def get_auth_config():
     return {"google_client_id": (settings.google_client_id or "").strip()}
 
 
+def _verify_or_bind_google_user(user: dict[str, Any], sub_id: str) -> dict[str, Any]:
+    """Prevent email/password pre-hijacking and enforce/bind google_sub for Google logins."""
+    if user.get("auth_provider") == "email" and user.get("password_hash"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An email/password account already exists for this address. Please log in with your password.",
+        )
+    stored_sub = (user.get("google_sub") or "").strip()
+    if stored_sub:
+        if not secrets.compare_digest(stored_sub, sub_id):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Google account identity mismatch for this email.",
+            )
+    else:
+        with get_conn() as conn:
+            conn.execute("UPDATE users SET google_sub = ? WHERE id = ?", (sub_id, user["id"]))
+        refreshed = get_user_by_id(user["id"])
+        if refreshed is not None:
+            return refreshed
+    return user
+
+
 @auth_router.post("/google")
 async def google_login(payload: GoogleAuthRequest, response: Response):
     client_id = (settings.google_client_id or "").strip()
@@ -261,7 +284,9 @@ async def google_login(payload: GoogleAuthRequest, response: Response):
     name = (info.get("name") or email.split("@")[0]).strip()
 
     user = get_user_by_email(email)
-    if not user:
+    if user:
+        user = _verify_or_bind_google_user(user, sub_id)
+    else:
         user_id = f"usr_{secrets.token_hex(8)}"
         now = datetime.now(timezone.utc).isoformat()
         with get_conn() as conn:
