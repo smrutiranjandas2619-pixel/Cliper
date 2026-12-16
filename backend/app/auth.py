@@ -268,7 +268,18 @@ async def google_login(payload: GoogleAuthRequest, response: Response):
     if resp.status_code != 200:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Google sign-in token.")
 
-    info = resp.json()
+    try:
+        info = resp.json()
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not verify Google sign-in token. Please try again.",
+        )
+    if not isinstance(info, dict):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not verify Google sign-in token. Please try again.",
+        )
     if info.get("aud") != client_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google token audience mismatch.")
 
