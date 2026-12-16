@@ -10,7 +10,7 @@ import {
   Sliders,
   Sparkles,
 } from "lucide-react";
-import { ApiError, createClipJob, fetchJobStatus, fetchVideoInfo } from "../lib/api";
+import { ApiError, createClipJob, fetchJobStatus, fetchMe, fetchVideoInfo } from "../lib/api";
 import type {
   AspectRatio,
   ClipFormat,
@@ -110,6 +110,24 @@ export function HomePage() {
     }
   }, []);
 
+  const handlePaymentRequired = useCallback(
+    async (planId?: string) => {
+      try {
+        await fetchMe();
+        openPaywall(planId);
+      } catch (meErr) {
+        if (meErr instanceof ApiError && meErr.status === 401) {
+          clearAuthSession();
+          setErrorMsg("Your session has expired. Please sign in again.");
+          openAuthModal();
+        } else {
+          openPaywall(planId);
+        }
+      }
+    },
+    [clearAuthSession, openAuthModal, openPaywall]
+  );
+
   // Poll job status while processing
   useEffect(() => {
     if (!activeJob) return;
@@ -117,9 +135,12 @@ export function HomePage() {
       return;
     }
 
+    let cancelled = false;
     const timer = window.setInterval(async () => {
+      if (cancelled) return;
       try {
         const updated = await fetchJobStatus(activeJob.job_id);
+        if (cancelled) return;
         setActiveJob(updated);
         if (updated.status === "completed" && videoInfo) {
           addHistoryEntry({
@@ -137,27 +158,34 @@ export function HomePage() {
           refreshSession();
         }
       } catch (err) {
+        if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
+          cancelled = true;
           window.clearInterval(timer);
           clearAuthSession();
           setErrorMsg(err.message || "Your session has expired. Please sign in again.");
           openAuthModal();
         } else if (err instanceof ApiError && err.status === 402) {
-          openPaywall();
+          cancelled = true;
+          window.clearInterval(timer);
+          await handlePaymentRequired();
         } else {
           setErrorMsg(err instanceof Error ? err.message : "Failed to check clip progress.");
         }
       }
     }, 1200);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [
     activeJob,
     videoInfo,
     format,
     quality,
     addHistoryEntry,
-    openPaywall,
+    handlePaymentRequired,
     openAuthModal,
     refreshSession,
     clearAuthSession,
@@ -320,7 +348,7 @@ export function HomePage() {
         setErrorMsg(err.message || "Your session has expired. Please sign in again.");
         openAuthModal();
       } else if (err instanceof ApiError && err.status === 402) {
-        openPaywall(subscription?.plan_id ?? undefined);
+        await handlePaymentRequired(subscription?.plan_id ?? undefined);
       } else {
         setErrorMsg(err instanceof Error ? err.message : "Failed to start clip job.");
       }
@@ -341,7 +369,7 @@ export function HomePage() {
     includeSubtitles,
     subtitleLanguage,
     confirmedRights,
-    openPaywall,
+    handlePaymentRequired,
     openAuthModal,
     subscription,
     refreshSession,
