@@ -23,6 +23,11 @@ created: "2026-12-16"
 | Icon library | lucide-react (`^0.468.0`) |
 | Font | Inter (UI sans-serif), JetBrains Mono (timestamps/monospace) |
 
+### Visual Hierarchy & Accessibility
+
+- **Focal point (`PaywallModal.tsx` Step 2 Auth):** Single-column vertical stack inside the `max-w-3xl` modal (`z-50`), ordered from optional selected-plan summary pill -> Google Identity Services button (or unobtrusive unconfigured notice) -> `or with email` divider -> `Create Account` / `Log In` segmented switcher -> email/password fields -> full-width `.brand-gradient` primary submit CTA as the terminal focal action.
+- **Icon-only button labels:** All icon-only controls in `PaywallModal.tsx` must declare explicit `aria-label` attributes (`aria-label="Back"` on the `ArrowLeft` step-back button and `aria-label="Close modal"` on the `X` close button).
+
 ---
 
 ## Spacing Scale
@@ -34,12 +39,12 @@ Declared values (must be multiples of 4):
 | xs | 4px | Icon gaps, inline badge padding (`gap-1`, `p-1`) |
 | sm | 8px | Compact element spacing (`gap-2`, `p-2`, tab gaps) |
 | md | 16px | Default card/panel padding and form spacing (`p-4`, `gap-4`) |
-| lg | 24px | Modal body padding and vertical section rhythm (`p-6`, `space-y-5`) |
+| lg | 24px | Modal body padding and vertical section rhythm (`p-6`, `space-y-6`) |
 | xl | 32px | Layout section gaps (`gap-8`) |
-| 2xl | 48px | Primary auth CTA height (`min-h-[48px]`) and section breaks |
+| 2xl | 48px | Primary auth CTA and email/password input height (`min-h-[48px]`) and section breaks |
 | 3xl | 64px | Page-level spacing |
 
-Exceptions: `44px` minimum touch-target height for the Google Identity Services rendered button slot (`min-h-[44px]`), modal close button (`40px` existing `h-10 w-10`), and `46px` existing email/password inputs (`min-h-[46px]` in `PaywallModal.tsx`, aligned to `44px`+ touch accessibility).
+Exceptions: `44px` minimum touch-target height for the Google Identity Services rendered button slot (`min-h-[44px]`) and icon-only modal controls (`Back`, `Close modal`).
 
 ---
 
