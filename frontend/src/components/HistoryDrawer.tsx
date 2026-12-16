@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Crown, ExternalLink, Lock, LogIn, LogOut, Trash2, User, X } from "lucide-react";
 import { useHistory } from "../context/HistoryContext";
@@ -8,6 +9,13 @@ import { resolveMediaUrl } from "../lib/api";
 export function HistoryDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { history, clearHistory } = useHistory();
   const { user, subscription, openAuthModal, openPaywall, handleLogout } = useAuth();
+  const [confirmLogout, setConfirmLogout] = useState(false);
+
+  useEffect(() => {
+    if (!open || !user) {
+      setConfirmLogout(false);
+    }
+  }, [open, user]);
 
   if (!open) return null;
 
@@ -55,13 +63,48 @@ export function HistoryDrawer({ open, onClose }: { open: boolean; onClose: () =>
                 </div>
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-200/60 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  onClick={() => setConfirmLogout(true)}
+                  aria-label="Sign out"
+                  aria-expanded={confirmLogout}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-200/60 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Sign out
                 </button>
               </div>
+
+              {confirmLogout && (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm sign out"
+                  className="space-y-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3"
+                >
+                  <p className="text-xs font-normal leading-relaxed text-rose-600 dark:text-rose-400">
+                    Signing out immediately invalidates your session token on this device and requires signing in again to clip or download.
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLogout(false)}
+                      aria-label="Cancel sign out"
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setConfirmLogout(false);
+                        await handleLogout();
+                      }}
+                      aria-label="Confirm sign out"
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700"
+                    >
+                      Confirm Sign Out
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {!canDownload && (
                 <button
