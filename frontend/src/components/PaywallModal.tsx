@@ -61,6 +61,8 @@ export function PaywallModal() {
   const [error, setError] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   const gisContainerRef = useRef<HTMLDivElement | null>(null);
   const initializedClientIdRef = useRef<string | null>(null);
   const onCredentialRef = useRef<(response: GsiCredentialResponse) => Promise<void>>(
@@ -157,6 +159,7 @@ export function PaywallModal() {
           initializedClientIdRef.current = googleClientId;
         }
         container.innerHTML = "";
+        const buttonWidth = Math.min(320, Math.max(200, Math.floor(container.clientWidth || 320)));
         googleId.renderButton(container, {
           type: "standard",
           theme: theme === "dark" ? "filled_black" : "outline",
@@ -164,7 +167,7 @@ export function PaywallModal() {
           text: "continue_with",
           shape: "rectangular",
           logo_alignment: "left",
-          width: 320,
+          width: buttonWidth,
         });
         setGisReady(true);
       })
@@ -245,6 +248,7 @@ export function PaywallModal() {
   };
 
   onCredentialRef.current = async (response: GsiCredentialResponse) => {
+    if (busyRef.current || !response?.credential) return;
     setBusy(true);
     setError(null);
     try {
@@ -471,8 +475,13 @@ export function PaywallModal() {
                 )}
                 <div
                   ref={gisContainerRef}
+                  aria-disabled={busy}
                   className={`flex min-h-[44px] w-full items-center justify-center ${
-                    gisReady ? "" : "pointer-events-none absolute inset-0 opacity-0"
+                    gisReady
+                      ? busy
+                        ? "pointer-events-none opacity-60"
+                        : ""
+                      : "pointer-events-none absolute inset-0 opacity-0"
                   }`}
                 />
               </div>
