@@ -21,7 +21,6 @@ from app.cleanup import run_cleanup_loop
 from app.config import settings
 from app.db import (
     get_clip_owner,
-    get_fair_use_settings,
     get_subscription_summary,
     get_user_clip_history,
     increment_daily_usage,
@@ -96,6 +95,7 @@ async def subscription_guard_middleware(request: Request, call_next):
                 content={"detail": "Subscription required. Please sign in and choose a plan to continue."},
             )
         sub = get_subscription_summary(user["id"])
+        request.state.subscription = sub
         if not sub["has_active_plan"]:
             detail = (
                 "Subscription required: your plan has expired. Please renew to continue."
@@ -140,7 +140,6 @@ async def create_clip_job(
 ):
     user = ctx["user"]
     sub = ctx["subscription"]
-    fair_use = get_fair_use_settings()
 
     if not payload.confirmed_rights:
         raise HTTPException(
@@ -154,7 +153,7 @@ async def create_clip_job(
             detail=f"Maximum {settings.max_clips_per_batch} clips per batch allowed.",
         )
 
-    daily_limit = fair_use["daily_clip_limit"]
+    daily_limit = sub["daily_clip_limit"]
     if sub["clips_used_today"] + len(payload.segments) > daily_limit:
         remaining = max(0, daily_limit - sub["clips_used_today"])
         raise HTTPException(
@@ -166,7 +165,7 @@ async def create_clip_job(
         )
 
     info = await fetch_video_info(payload.url)
-    max_dur = fair_use["max_clip_duration_seconds"]
+    max_dur = sub["max_clip_duration_seconds"]
 
     for seg in payload.segments:
         if seg.end_seconds > info.duration + 1:

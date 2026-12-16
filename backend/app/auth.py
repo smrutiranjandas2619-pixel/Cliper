@@ -21,6 +21,7 @@ from app.db import (
 )
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
+_UNSET = object()
 
 
 def create_access_token(user: dict[str, Any]) -> str:
@@ -64,19 +65,28 @@ def extract_token_from_request(request: Request) -> str | None:
 
 
 def get_optional_user(request: Request) -> dict[str, Any] | None:
+    cached = getattr(request.state, "auth_user", _UNSET)
+    if cached is not _UNSET:
+        return cached
+
     token = extract_token_from_request(request)
     if not token:
+        request.state.auth_user = None
         return None
     payload = decode_access_token(token)
     if not payload:
+        request.state.auth_user = None
         return None
     try:
         token_tv = int(payload.get("tv"))
     except (TypeError, ValueError):
+        request.state.auth_user = None
         return None
     user = get_user_by_id(str(payload.get("sub", "")))
     if not user or token_tv != int(user.get("token_version", 1)):
+        request.state.auth_user = None
         return None
+    request.state.auth_user = user
     return user
 
 
@@ -97,7 +107,10 @@ def require_active_subscription(request: Request) -> dict[str, Any]:
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail="Subscription required. Please sign in and choose a plan to continue.",
         )
-    sub = get_subscription_summary(user["id"])
+    sub = getattr(request.state, "subscription", _UNSET)
+    if sub is _UNSET:
+        sub = get_subscription_summary(user["id"])
+        request.state.subscription = sub
     if not sub["has_active_plan"]:
         msg = (
             "Your plan has expired. Please renew to create or download clips."

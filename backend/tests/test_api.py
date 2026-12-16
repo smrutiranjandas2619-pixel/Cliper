@@ -586,6 +586,7 @@ def test_request_state_single_read_on_paid_endpoints(tmp_path, monkeypatch):
 
         # 1. POST /api/clip -> at most 1 user lookup, 1 subscription lookup, 1 fair-use lookup
         counts.update({"user": 0, "sub": 0, "fair_use": 0, "decode": 0})
+        monkeypatch.setattr(queue_manager, "_processor_fn", AsyncMock())
         with patch("app.main.fetch_video_info", new=AsyncMock(return_value=mock_info)):
             with patch("app.main.process_clip_job", new=AsyncMock()):
                 clip_res = client.post(
