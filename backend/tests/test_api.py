@@ -493,3 +493,161 @@ def test_google_auth_config_and_enforced_verification(monkeypatch):
             assert "subscription" in body
             me_res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
             assert me_res.status_code == 200
+
+
+def test_request_state_single_read_on_paid_endpoints(tmp_path, monkeypatch):
+    from starlette.requests import Request
+    import app.auth as auth_mod
+    import app.db as db_mod
+    import app.main as main_mod
+    from app.models import ClipFileResult
+    from app.queue_manager import queue_manager
+
+    monkeypatch.setattr(settings, "temp_dir", tmp_path / "tmp_clips")
+    settings.temp_dir.mkdir(parents=True, exist_ok=True)
+
+    mock_info = VideoInfoResponse(
+        video_id="dQw4w9WgXcQ",
+        title="Single Read Test Video",
+        uploader="Open Media",
+        duration=120,
+        thumbnail="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        webpage_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        is_live=False,
+        audio_tracks=[AudioTrackOption(id="en", label="English (Original)", language="en", is_original=True)],
+        qualities=[QualityOption(label="720p", height=720)],
+        formats=["mp4", "webm", "mp3"],
+        subtitles=[],
+    )
+
+    with TestClient(app) as client:
+        signup = client.post(
+            "/api/auth/signup",
+            json={"email": "cache@example.com", "password": "secret123", "name": "Cache User"},
+        )
+        assert signup.status_code == 200
+        headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
+
+        # Unpaid user gets 402
+        unpaid_res = client.post(
+            "/api/clip",
+            headers=headers,
+            json={
+                "url": "https://youtu.be/dQw4w9WgXcQ",
+                "segments": [{"label": "Intro", "start_seconds": 0, "end_seconds": 10}],
+            },
+        )
+        assert unpaid_res.status_code == 402
+        assert "subscription required" in unpaid_res.json()["detail"].lower()
+
+        # Activate subscription
+        chk = client.post(
+            "/api/billing/checkout",
+            headers=headers,
+            json={"plan_id": "1-day", "currency": "INR", "gateway": "razorpay"},
+        )
+        assert chk.status_code == 200
+        wh = client.post(
+            "/api/billing/webhook/simulate",
+            headers=headers,
+            json={"order_id": chk.json()["order_id"]},
+        )
+        assert wh.status_code == 200
+
+        counts = {"user": 0, "sub": 0, "fair_use": 0, "decode": 0}
+        orig_get_user = db_mod.get_user_by_id
+        orig_get_sub = db_mod.get_subscription_summary
+        orig_get_fair_use = db_mod.get_fair_use_settings
+        orig_decode = auth_mod.decode_access_token
+
+        def spy_get_user(user_id: str):
+            counts["user"] += 1
+            return orig_get_user(user_id)
+
+        def spy_get_sub(user_id: str):
+            counts["sub"] += 1
+            return orig_get_sub(user_id)
+
+        def spy_get_fair_use():
+            counts["fair_use"] += 1
+            return orig_get_fair_use()
+
+        def spy_decode(token: str):
+            counts["decode"] += 1
+            return orig_decode(token)
+
+        monkeypatch.setattr(auth_mod, "get_user_by_id", spy_get_user)
+        monkeypatch.setattr(auth_mod, "get_subscription_summary", spy_get_sub)
+        monkeypatch.setattr(main_mod, "get_subscription_summary", spy_get_sub)
+        monkeypatch.setattr(db_mod, "get_fair_use_settings", spy_get_fair_use)
+        if hasattr(main_mod, "get_fair_use_settings"):
+            monkeypatch.setattr(main_mod, "get_fair_use_settings", spy_get_fair_use)
+        monkeypatch.setattr(auth_mod, "decode_access_token", spy_decode)
+
+        # 1. POST /api/clip -> at most 1 user lookup, 1 subscription lookup, 1 fair-use lookup
+        counts.update({"user": 0, "sub": 0, "fair_use": 0, "decode": 0})
+        with patch("app.main.fetch_video_info", new=AsyncMock(return_value=mock_info)):
+            with patch("app.main.process_clip_job", new=AsyncMock()):
+                clip_res = client.post(
+                    "/api/clip",
+                    headers=headers,
+                    json={
+                        "url": "https://youtu.be/dQw4w9WgXcQ",
+                        "segments": [{"label": "Intro", "start_seconds": 0, "end_seconds": 10}],
+                        "confirmed_rights": True,
+                    },
+                )
+        assert clip_res.status_code == 202
+        assert counts["user"] == 1
+        assert counts["sub"] == 1
+        assert counts["fair_use"] == 1
+        job_id = clip_res.json()["job_id"]
+
+        # 2. GET /api/status/{job_id} -> 1 user lookup, 1 subscription lookup
+        counts.update({"user": 0, "sub": 0, "fair_use": 0, "decode": 0})
+        status_res = client.get(f"/api/status/{job_id}", headers=headers)
+        assert status_res.status_code == 200
+        assert counts["user"] == 1
+        assert counts["sub"] == 1
+
+        # Prepare completed clip file for download test
+        job_dir = settings.temp_dir / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        clip_file = job_dir / "clip_0_intro.mp4"
+        clip_file.write_bytes(b"fake-mp4-data")
+        job_obj = queue_manager._jobs[job_id]
+        job_obj.status = "completed"
+        job_obj.progress = 100
+        job_obj.results = [
+            ClipFileResult(
+                index=0,
+                label="Intro",
+                filename="intro.mp4",
+                file_size_bytes=13,
+                duration_seconds=10.0,
+                download_url=f"/api/download/{job_id}?index=0",
+                preview_url=f"/api/download/{job_id}?index=0&preview=1",
+            )
+        ]
+
+        # 3. GET /api/download/{job_id} -> 1 user lookup, 1 subscription lookup
+        counts.update({"user": 0, "sub": 0, "fair_use": 0, "decode": 0})
+        dl_res = client.get(f"/api/download/{job_id}", headers=headers)
+        assert dl_res.status_code == 200
+        assert counts["user"] == 1
+        assert counts["sub"] == 1
+
+        # 4. Repeated get_optional_user on unauthenticated Request caches None via _UNSET
+        counts.update({"user": 0, "sub": 0, "fair_use": 0, "decode": 0})
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/clip",
+            "headers": [(b"authorization", b"Bearer invalid.token.here")],
+            "query_string": b"",
+        }
+        req = Request(scope)
+        assert auth_mod.get_optional_user(req) is None
+        assert auth_mod.get_optional_user(req) is None
+        assert counts["decode"] == 1
+        assert counts["user"] == 0
