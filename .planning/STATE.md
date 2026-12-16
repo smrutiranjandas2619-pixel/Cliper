@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Authentication & Security Hardening
-status: planning
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-12-16T09:31:53.145Z"
+status: verifying
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-12-16T09:36:14.897Z"
 last_activity: 2026-12-16
 last_activity_desc: Roadmap created
-state_head: 181f4670d25a467b4f9ba375f0c712f400f92eb9
+state_head: ad967daf0b2c958cb3995b1fc3883f2b817440d6
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 2
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-16)
 
 Phase: 1 of 5 (Authentication & Security Hardening)
 Plan: 0 of 0 in current phase
-Status: Ready to plan
+Status: Phase complete — ready for verification
 Last activity: 2026-12-16 — Roadmap created
 
 Progress: [░░░░░░░░░░] 0%
@@ -57,6 +57,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01 P01 | 5 min | 3 tasks | 5 files |
+| Phase 01 P02 | 3 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -70,6 +71,8 @@ Recent decisions affecting current work:
 - [Phase 01]: Removed unverified email-only fallback in POST /api/auth/google and enforced Google tokeninfo verification with /api/auth/config discovery
 - [Phase 01]: Switched JWT signing/verification to PyJWT (HS256, exp/iat/sub required) with tv claim matched against users.token_version
 - [Phase 01]: Cached request.state.auth_user (including None via _UNSET) and request.state.subscription across middleware and dependencies
+- [Phase 01]: Removed legacy email-only Google input form and wired runtime GET /api/auth/config discovery with official Google Identity Services (gsi/client) in PaywallModal
+- [Phase 01]: Guarded PaywallModal initialization with wasOpenRef and centralized 401 ApiError handling via AuthContext.clearAuthSession()
 
 ### Pending Todos
 
@@ -87,6 +90,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-16T09:31:52.956Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-12-16T09:36:14.690Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None

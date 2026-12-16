@@ -29,11 +29,11 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. Signing in with Google requires a verified Google `id_token`, and submitting an unverified email-only payload to `/api/auth/google` is rejected.
   2. Auth tokens are signed and verified with `PyJWT` (`HS256` checking `exp` and `iat`), and logging out or updating a password or role immediately invalidates prior tokens via `token_version`.
   3. Paid endpoints (`/clip`, `/status`, `/download`) resolve the authenticated user and subscription status once via `request.state` without duplicate SQLite queries between middleware and route dependencies.
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans executed
 
 Plans:
 - [x] 01-01-PLAN.md — Backend PyJWT revocation, verified Google id_token auth, and request.state single-read gating
-- [ ] 01-02-PLAN.md — Frontend official Google Identity Services UI, /auth/config discovery, and 401 session cleanup
+- [x] 01-02-PLAN.md — Frontend official Google Identity Services UI, /auth/config discovery, and 401 session cleanup
 **UI hint**: yes
 
 ### Phase 2: Live Razorpay & Stripe Checkout
@@ -90,7 +90,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Authentication & Security Hardening | 1/2 | In Progress | - |
+| 1. Authentication & Security Hardening | 2/2 | In Progress | - |
 | 2. Live Razorpay & Stripe Checkout | 0/0 | Not started | - |
 | 3. Database Reliability, Quota Integrity & DMCA Contact | 0/0 | Not started | - |
 | 4. Media Batch Range & Subtitle Pipeline | 0/0 | Not started | - |

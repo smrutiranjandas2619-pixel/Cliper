@@ -9,8 +9,8 @@ Requirements for the Production Hardening, Live Payments & Polish milestone. Eac
 
 ### Authentication & Security
 
-- [ ] **AUTH-01**: Google Sign-In enforces verified Google `id_token` validation and removes the unverified email-only login bypass
-- [ ] **AUTH-02**: Auth tokens use `PyJWT` (`HS256` with `exp`/`iat` checks) and include `token_version` invalidation on logout or password/role updates
+- [x] **AUTH-01**: Google Sign-In enforces verified Google `id_token` validation and removes the unverified email-only login bypass
+- [x] **AUTH-02**: Auth tokens use `PyJWT` (`HS256` with `exp`/`iat` checks) and include `token_version` invalidation on logout or password/role updates
 - [x] **AUTH-03**: `subscription_guard_middleware` and `require_active_subscription` share resolved user/subscription via `request.state` without duplicate SQLite queries
 
 ### Live Payments & Checkout
@@ -56,8 +56,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| AUTH-01 | Phase 1 | Pending |
-| AUTH-02 | Phase 1 | Pending |
+| AUTH-01 | Phase 1 | Complete |
+| AUTH-02 | Phase 1 | Complete |
 | AUTH-03 | Phase 1 | Complete |
 | PAY-01 | Phase 2 | Pending |
 | PAY-02 | Phase 2 | Pending |
