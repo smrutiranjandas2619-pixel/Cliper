@@ -47,7 +47,14 @@ function makeSegment(index: number, start: number, end: number): ClipSegment {
 export function HomePage() {
   const { t } = useI18n();
   const { addHistoryEntry } = useHistory();
-  const { subscription, openPaywall, registerPendingClipCallback, refreshSession } = useAuth();
+  const {
+    subscription,
+    openPaywall,
+    openAuthModal,
+    registerPendingClipCallback,
+    refreshSession,
+    clearAuthSession,
+  } = useAuth();
 
   const [urlInput, setUrlInput] = useState("");
   const [fetchingInfo, setFetchingInfo] = useState(false);
@@ -130,7 +137,12 @@ export function HomePage() {
           refreshSession();
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 402) {
+        if (err instanceof ApiError && err.status === 401) {
+          window.clearInterval(timer);
+          clearAuthSession();
+          setErrorMsg(err.message || "Your session has expired. Please sign in again.");
+          openAuthModal();
+        } else if (err instanceof ApiError && err.status === 402) {
           openPaywall();
         } else {
           setErrorMsg(err instanceof Error ? err.message : "Failed to check clip progress.");
@@ -139,7 +151,17 @@ export function HomePage() {
     }, 1200);
 
     return () => window.clearInterval(timer);
-  }, [activeJob, videoInfo, format, quality, addHistoryEntry, openPaywall, refreshSession]);
+  }, [
+    activeJob,
+    videoInfo,
+    format,
+    quality,
+    addHistoryEntry,
+    openPaywall,
+    openAuthModal,
+    refreshSession,
+    clearAuthSession,
+  ]);
 
   const activeSegment = useMemo(
     () => segments.find((s) => s.id === activeSegmentId) ?? segments[0] ?? null,
@@ -293,7 +315,11 @@ export function HomePage() {
       setActiveJob(job);
       refreshSession();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 402) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearAuthSession();
+        setErrorMsg(err.message || "Your session has expired. Please sign in again.");
+        openAuthModal();
+      } else if (err instanceof ApiError && err.status === 402) {
         openPaywall(subscription?.plan_id ?? undefined);
       } else {
         setErrorMsg(err instanceof Error ? err.message : "Failed to start clip job.");
@@ -316,8 +342,10 @@ export function HomePage() {
     subtitleLanguage,
     confirmedRights,
     openPaywall,
+    openAuthModal,
     subscription,
     refreshSession,
+    clearAuthSession,
   ]);
 
   const submitRef = useRef(submitClipJobNow);

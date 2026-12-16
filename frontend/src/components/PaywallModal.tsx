@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,11 +6,17 @@ import {
   CreditCard,
   Lock,
   ShieldCheck,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { createCheckoutOrder, simulatePaymentWebhook } from "../lib/api";
+import { useTheme } from "../context/ThemeContext";
+import {
+  ApiError,
+  createCheckoutOrder,
+  fetchAuthConfig,
+  simulatePaymentWebhook,
+} from "../lib/api";
+import { loadGoogleGisScript, type GsiCredentialResponse } from "../lib/googleGis";
 import type { CheckoutOrderResponse } from "../types/clip";
 
 type ModalStep = "plans" | "auth" | "checkout";
@@ -29,9 +35,11 @@ export function PaywallModal() {
     handleEmailLogin,
     handleEmailSignup,
     handleGoogleLogin,
+    clearAuthSession,
     applySubscription,
     runPendingClipAfterPayment,
   } = useAuth();
+  const { theme } = useTheme();
 
   const [step, setStep] = useState<ModalStep>("plans");
   const [selectedPlanId, setSelectedPlanId] = useState<string>("monthly");
@@ -39,19 +47,36 @@ export function PaywallModal() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [googleEmail, setGoogleEmail] = useState("");
-  const [showGoogleInput, setShowGoogleInput] = useState(false);
+
+  const [googleClientId, setGoogleClientId] = useState<string>(() =>
+    (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim()
+  );
+  const [loadingGoogleConfig, setLoadingGoogleConfig] = useState(false);
+  const [gisReady, setGisReady] = useState(false);
+  const [gisLoadError, setGisLoadError] = useState<string | null>(null);
 
   const [gateway, setGateway] = useState<"razorpay" | "stripe">("razorpay");
   const [order, setOrder] = useState<CheckoutOrderResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const gisContainerRef = useRef<HTMLDivElement | null>(null);
+  const initializedClientIdRef = useRef<string | null>(null);
+  const onCredentialRef = useRef<(response: GsiCredentialResponse) => Promise<void>>(
+    async () => {}
+  );
+
   useEffect(() => {
-    if (!paywallOpen) return;
+    if (!paywallOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setError(null);
     setOrder(null);
-    setShowGoogleInput(false);
     if (authOnlyMode) {
       setStep("auth");
       return;
@@ -74,6 +99,88 @@ export function PaywallModal() {
     }
   }, [paywallOpen, preselectedPlanId, authOnlyMode, user, plans]);
 
+  useEffect(() => {
+    if (!paywallOpen) return;
+    let active = true;
+    const fallbackClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
+    setLoadingGoogleConfig(true);
+    setGisLoadError(null);
+
+    fetchAuthConfig()
+      .then((cfg) => {
+        if (!active) return;
+        const resolved = (cfg.google_client_id || "").trim() || fallbackClientId;
+        setGoogleClientId(resolved);
+      })
+      .catch(() => {
+        if (!active) return;
+        setGoogleClientId(fallbackClientId);
+      })
+      .finally(() => {
+        if (active) setLoadingGoogleConfig(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [paywallOpen]);
+
+  useEffect(() => {
+    if (!paywallOpen || step !== "auth" || loadingGoogleConfig || !googleClientId) {
+      if (!paywallOpen || step !== "auth") {
+        setGisReady(false);
+      }
+      return;
+    }
+    let active = true;
+    setGisLoadError(null);
+
+    loadGoogleGisScript()
+      .then(() => {
+        if (!active) return;
+        const googleId = window.google?.accounts?.id;
+        const container = gisContainerRef.current;
+        if (!googleId || !container) {
+          setGisReady(false);
+          setGisLoadError(
+            "Google Sign-In could not load in this browser. Use your email and password below to continue."
+          );
+          return;
+        }
+        if (initializedClientIdRef.current !== googleClientId) {
+          googleId.initialize({
+            client_id: googleClientId,
+            callback: (resp: GsiCredentialResponse) => {
+              void onCredentialRef.current(resp);
+            },
+          });
+          initializedClientIdRef.current = googleClientId;
+        }
+        container.innerHTML = "";
+        googleId.renderButton(container, {
+          type: "standard",
+          theme: theme === "dark" ? "filled_black" : "outline",
+          size: "large",
+          text: "continue_with",
+          shape: "rectangular",
+          logo_alignment: "left",
+          width: 320,
+        });
+        setGisReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setGisReady(false);
+        setGisLoadError(
+          "Google Sign-In could not load in this browser. Use your email and password below to continue."
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [paywallOpen, step, loadingGoogleConfig, googleClientId, theme]);
+
   // Automatically prepare checkout order when entering checkout step
   useEffect(() => {
     if (!paywallOpen || step !== "checkout" || !user || !selectedPlanId) return;
@@ -89,7 +196,14 @@ export function PaywallModal() {
         });
         if (active) setOrder(res);
       } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : "Could not create checkout order.");
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          clearAuthSession();
+          setStep("auth");
+          setError("Your session has expired. Please sign in again.");
+        } else {
+          setError(err instanceof Error ? err.message : "Could not create checkout order.");
+        }
       } finally {
         if (active) setBusy(false);
       }
@@ -98,7 +212,7 @@ export function PaywallModal() {
     return () => {
       active = false;
     };
-  }, [paywallOpen, step, user, selectedPlanId, currency, gateway]);
+  }, [paywallOpen, step, user, selectedPlanId, currency, gateway, clearAuthSession]);
 
   if (!paywallOpen) return null;
 
@@ -130,6 +244,25 @@ export function PaywallModal() {
     setStep("checkout");
   };
 
+  onCredentialRef.current = async (response: GsiCredentialResponse) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await handleGoogleLogin(response.credential);
+      await onAfterAuthSuccess(res.subscription.has_active_plan);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError(
+          "Google sign-in could not be verified. Try again or sign in with your email and password below."
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -142,21 +275,6 @@ export function PaywallModal() {
       await onAfterAuthSuccess(res.subscription.has_active_plan);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGoogleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!googleEmail.trim()) return;
-    setError(null);
-    setBusy(true);
-    try {
-      const res = await handleGoogleLogin(googleEmail.trim(), googleEmail.split("@")[0]);
-      await onAfterAuthSuccess(res.subscription.has_active_plan);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {
       setBusy(false);
     }
@@ -176,7 +294,13 @@ export function PaywallModal() {
       closePaywall();
       await runPendingClipAfterPayment();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Payment verification failed.");
+      if (err instanceof ApiError && err.status === 401) {
+        clearAuthSession();
+        setStep("auth");
+        setError("Your session has expired. Please sign in again.");
+      } else {
+        setError(err instanceof Error ? err.message : "Payment verification failed.");
+      }
     } finally {
       setBusy(false);
     }
@@ -184,21 +308,22 @@ export function PaywallModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-      <div className="relative max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7 dark:border-slate-800 dark:bg-slate-950">
+      <div className="relative max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-950">
         {/* Top bar */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             {step !== "plans" && !authOnlyMode && (
               <button
                 type="button"
+                aria-label="Back"
                 onClick={() => setStep(step === "checkout" && !user ? "auth" : "plans")}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900"
+                className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
             )}
             <div>
-              <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
                 {step === "plans"
                   ? "Choose a plan to continue"
                   : step === "auth"
@@ -219,16 +344,16 @@ export function PaywallModal() {
             type="button"
             onClick={closePaywall}
             aria-label="Close modal"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 dark:border-slate-800 dark:hover:bg-slate-900"
+            className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 dark:border-slate-800 dark:hover:bg-slate-900"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {error && (
-          <div className="mt-4 flex items-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-semibold text-rose-600 dark:text-rose-400">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+          <div className="mt-4 flex items-start gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm font-normal text-rose-600 dark:text-rose-400">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="break-words">{error}</span>
           </div>
         )}
 
@@ -306,49 +431,51 @@ export function PaywallModal() {
 
         {/* STEP 2: Email + Google Auth */}
         {step === "auth" && (
-          <div className="mt-5 space-y-5">
+          <div className="mt-6 space-y-6">
             {!authOnlyMode && selectedPlan && (
               <div className="flex items-center justify-between rounded-2xl border border-violet-500/25 bg-violet-500/5 px-4 py-3 text-xs">
                 <span className="font-semibold text-slate-700 dark:text-slate-300">
-                  Selected: <strong>{selectedPlan.name}</strong> ({selectedPlan.duration_days}d)
+                  Selected: <span className="font-semibold">{selectedPlan.name}</span> ({selectedPlan.duration_days}d)
                 </span>
-                <span className="font-extrabold text-violet-600 dark:text-violet-300">
+                <span className="font-semibold text-violet-600 dark:text-violet-300">
                   {currency === "INR" ? `₹${selectedPlan.price_inr}` : `$${selectedPlan.price_usd.toFixed(2)}`}
                 </span>
               </div>
             )}
 
-            {/* Google Sign-In */}
-            {!showGoogleInput ? (
-              <button
-                type="button"
-                onClick={() => setShowGoogleInput(true)}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
-              >
-                <Sparkles className="h-4 w-4 text-blue-500" />
-                <span>Continue with Google</span>
-              </button>
+            {/* Official Google Identity Services */}
+            {loadingGoogleConfig ? (
+              <div className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm font-normal text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                Loading Google Sign-In...
+              </div>
+            ) : !googleClientId ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Google Sign-In unavailable
+                </h3>
+                <p className="mt-1 text-sm font-normal text-slate-600 dark:text-slate-300">
+                  Google Sign-In is not configured on this server. Create an account or log in with your email and password below.
+                </p>
+              </div>
+            ) : gisLoadError ? (
+              <div className="flex items-start gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm font-normal text-rose-600 dark:text-rose-400">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="break-words">{gisLoadError}</span>
+              </div>
             ) : (
-              <form
-                onSubmit={handleGoogleSubmit}
-                className="flex flex-col gap-2 rounded-2xl border border-blue-500/30 bg-blue-500/5 p-3 sm:flex-row"
-              >
-                <input
-                  type="email"
-                  required
-                  value={googleEmail}
-                  onChange={(e) => setGoogleEmail(e.target.value)}
-                  placeholder="Enter your Google email (e.g. you@gmail.com)"
-                  className="min-h-[44px] flex-1 rounded-xl border border-slate-300 bg-white px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+              <div className="relative min-h-[44px] w-full">
+                {!gisReady && (
+                  <div className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm font-normal text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                    Loading Google Sign-In...
+                  </div>
+                )}
+                <div
+                  ref={gisContainerRef}
+                  className={`flex min-h-[44px] w-full items-center justify-center ${
+                    gisReady ? "" : "pointer-events-none absolute inset-0 opacity-0"
+                  }`}
                 />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="min-h-[44px] rounded-xl brand-gradient px-5 text-xs font-extrabold text-white"
-                >
-                  {busy ? "Signing in..." : "Sign in with Google"}
-                </button>
-              </form>
+              </div>
             )}
 
             <div className="relative flex items-center py-1">
@@ -361,7 +488,7 @@ export function PaywallModal() {
               <button
                 type="button"
                 onClick={() => setAuthTab("signup")}
-                className={`min-h-[38px] rounded-lg text-xs font-bold ${
+                className={`min-h-[44px] rounded-lg text-xs font-semibold ${
                   authTab === "signup" ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white" : "text-slate-500"
                 }`}
               >
@@ -370,7 +497,7 @@ export function PaywallModal() {
               <button
                 type="button"
                 onClick={() => setAuthTab("login")}
-                className={`min-h-[38px] rounded-lg text-xs font-bold ${
+                className={`min-h-[44px] rounded-lg text-xs font-semibold ${
                   authTab === "login" ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white" : "text-slate-500"
                 }`}
               >
@@ -378,7 +505,7 @@ export function PaywallModal() {
               </button>
             </div>
 
-            <form onSubmit={handleAuthSubmit} className="space-y-3">
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
               {authTab === "signup" && (
                 <input
                   type="text"
@@ -386,7 +513,7 @@ export function PaywallModal() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Your name"
-                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+                  className="min-h-[48px] w-full break-words rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm font-normal dark:border-slate-700 dark:bg-slate-900"
                 />
               )}
               <input
@@ -395,7 +522,7 @@ export function PaywallModal() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="Email address"
-                className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+                className="min-h-[48px] w-full break-words rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm font-normal dark:border-slate-700 dark:bg-slate-900"
               />
               <input
                 type="password"
@@ -404,12 +531,12 @@ export function PaywallModal() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password (min 6 characters)"
-                className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+                className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm font-normal dark:border-slate-700 dark:bg-slate-900"
               />
               <button
                 type="submit"
                 disabled={busy}
-                className="min-h-[48px] w-full rounded-2xl brand-gradient text-sm font-extrabold text-white shadow-md disabled:opacity-60"
+                className="min-h-[48px] w-full rounded-2xl brand-gradient text-sm font-semibold text-white shadow-md disabled:opacity-60"
               >
                 {busy
                   ? "Please wait..."
