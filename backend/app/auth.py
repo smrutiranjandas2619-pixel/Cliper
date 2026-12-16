@@ -1,4 +1,3 @@
-import hashlib
 import secrets
 import time
 from datetime import datetime, timezone
@@ -133,9 +132,7 @@ class LoginRequest(BaseModel):
 
 
 class GoogleAuthRequest(BaseModel):
-    id_token: str | None = None
-    email: str | None = None
-    name: str | None = None
+    id_token: str = Field(..., min_length=1)
 
 
 def _public_user_payload(user: dict[str, Any], token: str | None = None) -> dict[str, Any]:
@@ -201,33 +198,54 @@ async def login(payload: LoginRequest, response: Response):
     return _public_user_payload(user, token)
 
 
+@auth_router.get("/config")
+async def get_auth_config():
+    """Expose public Google client ID configuration for runtime discovery."""
+    return {"google_client_id": (settings.google_client_id or "").strip()}
+
+
 @auth_router.post("/google")
 async def google_login(payload: GoogleAuthRequest, response: Response):
-    email: str | None = None
-    name: str | None = None
-    sub_id: str | None = None
+    client_id = (settings.google_client_id or "").strip()
+    if not client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Sign-In is not configured on this server.",
+        )
 
-    if payload.id_token and settings.google_client_id:
+    token_str = payload.id_token.strip()
+    if not token_str:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Google sign-in token.")
+
+    try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.get(
                 "https://oauth2.googleapis.com/tokeninfo",
-                params={"id_token": payload.id_token},
+                params={"id_token": token_str},
             )
-            if resp.status_code != 200:
-                raise HTTPException(status_code=401, detail="Invalid Google sign-in token.")
-            info = resp.json()
-            if info.get("aud") != settings.google_client_id:
-                raise HTTPException(status_code=401, detail="Google token audience mismatch.")
-            email = (info.get("email") or "").lower().strip()
-            name = info.get("name") or email.split("@")[0]
-            sub_id = info.get("sub")
-    elif payload.email and "@" in payload.email:
-        # Local development fallback when GOOGLE_CLIENT_ID is not configured
-        email = payload.email.lower().strip()
-        name = (payload.name or email.split("@")[0]).strip()
-        sub_id = f"dev_google_{hashlib.sha256(email.encode()).hexdigest()[:12]}"
-    else:
-        raise HTTPException(status_code=400, detail="Google sign-in requires a valid Google account.")
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not verify Google sign-in token. Please try again.",
+        )
+
+    if resp.status_code != 200:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Google sign-in token.")
+
+    info = resp.json()
+    if info.get("aud") != client_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google token audience mismatch.")
+
+    email = (info.get("email") or "").lower().strip()
+    sub_id = (info.get("sub") or "").strip()
+    email_verified = str(info.get("email_verified", "")).lower() == "true"
+    if not email_verified or not email or not sub_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email must be verified.",
+        )
+
+    name = (info.get("name") or email.split("@")[0]).strip()
 
     user = get_user_by_email(email)
     if not user:
