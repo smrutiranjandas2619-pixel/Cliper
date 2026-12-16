@@ -26,9 +26,10 @@ interface AuthContextValue {
   closePaywall: () => void;
   refreshSession: () => Promise<void>;
   refreshPlans: () => Promise<void>;
+  clearAuthSession: () => void;
   handleEmailLogin: (email: string, password: string) => Promise<AuthResponse>;
   handleEmailSignup: (email: string, password: string, name: string) => Promise<AuthResponse>;
-  handleGoogleLogin: (email: string, name: string) => Promise<AuthResponse>;
+  handleGoogleLogin: (idToken: string) => Promise<AuthResponse>;
   handleLogout: () => Promise<void>;
   applySubscription: (sub: SubscriptionSummary) => void;
   registerPendingClipCallback: (cb: (() => Promise<void>) | null) => void;
@@ -77,6 +78,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const clearAuthSession = useCallback(() => {
+    setStoredToken(null);
+    setUser(null);
+    setSubscription(null);
+  }, []);
+
   const refreshSession = useCallback(async () => {
     if (!getStoredToken()) {
       setUser(null);
@@ -89,13 +96,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(me.user);
       setSubscription(me.subscription);
     } catch {
-      setStoredToken(null);
-      setUser(null);
-      setSubscription(null);
+      clearAuthSession();
     } finally {
       setLoadingAuth(false);
     }
-  }, []);
+  }, [clearAuthSession]);
 
   useEffect(() => {
     refreshPlans();
@@ -122,8 +127,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res;
   };
 
-  const handleGoogleLogin = async (email: string, name: string) => {
-    const res = await loginWithGoogle({ email, name });
+  const handleGoogleLogin = async (idToken: string) => {
+    const res = await loginWithGoogle({ id_token: idToken });
     applyAuth(res);
     return res;
   };
@@ -134,9 +139,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
-    setStoredToken(null);
-    setUser(null);
-    setSubscription(null);
+    clearAuthSession();
   };
 
   const openPaywall = (planId?: string) => {
@@ -189,6 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         closePaywall,
         refreshSession,
         refreshPlans,
+        clearAuthSession,
         handleEmailLogin,
         handleEmailSignup,
         handleGoogleLogin,

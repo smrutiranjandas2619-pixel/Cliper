@@ -90,6 +90,11 @@ export async function fetchPlans(): Promise<{ plans: Plan[] }> {
   return handleJson<{ plans: Plan[] }>(res);
 }
 
+export async function fetchAuthConfig(): Promise<{ google_client_id: string }> {
+  const res = await fetch(`${API_BASE}/auth/config`);
+  return handleJson<{ google_client_id: string }>(res);
+}
+
 export async function signupWithEmail(payload: {
   email: string;
   password: string;
@@ -118,9 +123,7 @@ export async function loginWithEmail(payload: {
 }
 
 export async function loginWithGoogle(payload: {
-  email?: string;
-  name?: string;
-  id_token?: string;
+  id_token: string;
 }): Promise<AuthResponse> {
   const res = await fetch(`${API_BASE}/auth/google`, {
     method: "POST",
