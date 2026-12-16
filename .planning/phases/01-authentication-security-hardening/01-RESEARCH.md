@@ -117,7 +117,7 @@ Ran `gsd-tools.cjs query package-legitimacy check --ecosystem pypi PyJWT`:
 
 | Package | Registry | Age | Downloads | Source Repo | Verdict | Disposition |
 |---------|----------|-----|-----------|-------------|---------|-------------|
-| `PyJWT` | PyPI | Published `2026-09-28` (latest release `2.15.1`; active since `0.1.1`) | `null` (`unknown-downloads` from PyPI JSON API) | `https://github.com/jpadilla/pyjwt` | `[SUS]` | `PyJWT` [WARNING: flagged as suspicious — verify before using.] — **Planner must add a `checkpoint:human-verify` gate before installing `PyJWT>=2.9.0`**, even though `unknown-downloads` is a known PyPI JSON API metadata limitation and the repo (`jpadilla/pyjwt`) + `pyjwt.readthedocs.io` official docs were verified. |
+| `PyJWT` | PyPI | Published `2026-09-28` (latest release `2.15.1`; active since `0.1.1`) | `null` (`unknown-downloads` from PyPI JSON API) | `https://github.com/jpadilla/pyjwt` | `[SUS]` (Authorized) | Pre-authorized by `REQUIREMENTS.md` (`AUTH-02`) and `01-CONTEXT.md`: `unknown-downloads` is a PyPI JSON API metadata limitation and upstream `https://github.com/jpadilla/pyjwt` + `pyjwt.readthedocs.io` were directly verified. No pause checkpoint needed for `PyJWT>=2.9.0`. |
 
 **Packages removed due to `[SLOP]` verdict:** none
 **Packages flagged as suspicious `[SUS]`:** `PyJWT` (reason: `unknown-downloads` from PyPI check; legitimate repo `https://github.com/jpadilla/pyjwt` confirmed via PyPI metadata and official docs).
@@ -559,15 +559,13 @@ export function loadGoogleGisScript(): Promise<void> {
 |---|-------|---------|---------------|
 | — | *(none — all technical claims verified against repo source files, local tools, or official documentation)* | — | — |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **Should `POST /api/auth/change-password` be exposed as an HTTP route or kept as a tested `db.py` helper (`update_user_password`)?**
-   - What we know: `01-CONTEXT.md` places this explicitly in `the agent's Discretion` ("Whether to include an authenticated `POST /api/auth/change-password` endpoint or exercise password/role `token_version` bump helpers via tested service functions (keep MVP-minimal unless needed cleanly)"). Neither `01-UI-SPEC.md` nor existing frontend pages include a Change Password form.
-   - Recommendation: Implement `increment_token_version`, `update_user_password`, and `update_user_role` cleanly in `backend/app/db.py` (tested directly in `test_api.py`), and optionally add a minimal `POST /auth/change-password` endpoint if useful for end-to-end API testing without expanding frontend scope.
+   - **RESOLVED:** Keep MVP-minimal per `01-CONTEXT.md` (`the agent's Discretion`): implement `increment_token_version`, `update_user_password`, and `update_user_role` cleanly in `backend/app/db.py` and verify them directly via unit/API revocation tests in `backend/tests/test_api.py`, without adding extra unrequested frontend/API surface.
 
 2. **How should SQLite query count assertions be written for `AUTH-03` tests?**
-   - What we know: `backend/app/db.py:36-43` opens `sqlite3.connect(...)` per `get_conn()` call. In Python `sqlite3`, `conn.set_trace_callback(callback)` or monkeypatching/wrapping `get_conn` / `get_user_by_id` / `get_subscription_summary` in `pytest` cleanly counts DB invocations per HTTP request.
-   - Recommendation: Assert both `db.get_user_by_id` / `db.get_subscription_summary` call counts (`== 1` per `/clip`, `/status`, `/download` request) AND/OR SQL statement count via `monkeypatch` on `app.auth.get_user_by_id` and `app.main.get_subscription_summary` / `app.auth.get_subscription_summary` so `AUTH-03` regression tests cannot be bypassed.
+   - **RESOLVED:** Monkeypatch/spy on `app.auth.get_user_by_id` and `app.auth.get_subscription_summary` / `app.main.get_subscription_summary` in `backend/tests/test_api.py` to assert call count `<= 1` per `/api/clip`, `/api/status/{job_id}`, and `/api/download/{job_id}` request, verifying single-read `request.state` caching.
 
 ## Environment Availability
 
@@ -580,7 +578,7 @@ export function loadGoogleGisScript(): Promise<void> {
 | `https://oauth2.googleapis.com/tokeninfo` | Live Google Sign-In verification | External internet | — | Mocked `httpx.AsyncClient` in automated tests; returns `503` when `GOOGLE_CLIENT_ID` is unset |
 
 **Missing dependencies with no fallback:**
-- `PyJWT>=2.9.0` must be added to `backend/requirements.txt` and installed into `c:\cliperzz\backend\.venv` during Phase 1 execution (gated behind `checkpoint:human-verify` per `[SUS]` `unknown-downloads` verdict).
+- `PyJWT>=2.9.0` must be added to `backend/requirements.txt` and installed into `c:\cliperzz\backend\.venv` during Phase 1 execution (pre-authorized in `01-CONTEXT.md` and `REQUIREMENTS.md` `AUTH-02` with verified upstream `jpadilla/pyjwt`).
 
 ## Validation Architecture
 
