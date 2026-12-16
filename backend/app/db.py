@@ -56,6 +56,7 @@ def init_db() -> None:
                 auth_provider TEXT NOT NULL DEFAULT 'email',
                 google_sub TEXT,
                 is_admin INTEGER NOT NULL DEFAULT 0,
+                token_version INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
 
@@ -129,6 +130,11 @@ def init_db() -> None:
             );
             """
         )
+
+        # Idempotent migration for existing databases created before token_version
+        user_cols = {row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()}
+        if "token_version" not in user_cols:
+            cur.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
 
         # Seed default paid plans if empty
         existing_plans = cur.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
@@ -223,6 +229,39 @@ def get_user_by_email(email: str) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM users WHERE email = ?", (email.lower().strip(),)).fetchone()
     return dict(row) if row else None
+
+
+def increment_token_version(user_id: str) -> int:
+    """Atomically increment and return a user's token_version."""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET token_version = token_version + 1 WHERE id = ?",
+            (user_id,),
+        )
+        row = conn.execute(
+            "SELECT token_version FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    return int(row["token_version"]) if row else 1
+
+
+def update_user_password(user_id: str, new_password: str) -> None:
+    """Update password hash and atomically revoke all existing sessions."""
+    pw_hash = hash_password(new_password)
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+            (pw_hash, user_id),
+        )
+
+
+def update_user_role(user_id: str, is_admin: bool) -> None:
+    """Update admin role and atomically revoke all existing sessions."""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET is_admin = ?, token_version = token_version + 1 WHERE id = ?",
+            (1 if is_admin else 0, user_id),
+        )
 
 
 def get_subscription_summary(user_id: str) -> dict[str, Any]:

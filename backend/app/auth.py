@@ -1,14 +1,13 @@
-import base64
 import hashlib
-import hmac
-import json
 import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from jwt import InvalidTokenError
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -18,59 +17,37 @@ from app.db import (
     get_user_by_email,
     get_user_by_id,
     hash_password,
+    increment_token_version,
     verify_password,
 )
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
-
-
-def _b64url_decode(data: str) -> bytes:
-    pad = "=" * ((4 - len(data) % 4) % 4)
-    return base64.urlsafe_b64decode((data + pad).encode("utf-8"))
-
-
 def create_access_token(user: dict[str, Any]) -> str:
-    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
+    """Sign a revocable HS256 JWT containing sub, email, is_admin, tv, iat, and exp."""
     now = int(time.time())
-    payload = _b64url_encode(
-        json.dumps(
-            {
-                "sub": user["id"],
-                "email": user["email"],
-                "is_admin": bool(user["is_admin"]),
-                "iat": now,
-                "exp": now + settings.jwt_exp_hours * 3600,
-            }
-        ).encode("utf-8")
-    )
-    signing_input = f"{header}.{payload}".encode("utf-8")
-    sig = _b64url_encode(
-        hmac.new(settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
-    )
-    return f"{header}.{payload}.{sig}"
+    payload = {
+        "sub": user["id"],
+        "email": user["email"],
+        "is_admin": bool(user["is_admin"]),
+        "tv": int(user.get("token_version", 1)),
+        "iat": now,
+        "exp": now + settings.jwt_exp_hours * 3600,
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
 def decode_access_token(token: str) -> dict[str, Any] | None:
+    """Verify HS256 JWT signature and required claims (exp, iat, sub)."""
     try:
-        parts = token.split(".")
-        if len(parts) != 3:
-            return None
-        header, payload_b64, sig_b64 = parts
-        signing_input = f"{header}.{payload_b64}".encode("utf-8")
-        expected_sig = _b64url_encode(
-            hmac.new(settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        return jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp", "iat", "sub"]},
         )
-        if not hmac.compare_digest(sig_b64, expected_sig):
-            return None
-        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-        if int(payload.get("exp", 0)) < int(time.time()):
-            return None
-        return payload
-    except Exception:
+    except InvalidTokenError:
         return None
 
 
@@ -94,7 +71,14 @@ def get_optional_user(request: Request) -> dict[str, Any] | None:
     payload = decode_access_token(token)
     if not payload:
         return None
-    return get_user_by_id(str(payload.get("sub", "")))
+    try:
+        token_tv = int(payload.get("tv"))
+    except (TypeError, ValueError):
+        return None
+    user = get_user_by_id(str(payload.get("sub", "")))
+    if not user or token_tv != int(user.get("token_version", 1)):
+        return None
+    return user
 
 
 def get_current_user(request: Request) -> dict[str, Any]:
@@ -266,7 +250,10 @@ async def google_login(payload: GoogleAuthRequest, response: Response):
 
 
 @auth_router.post("/logout")
-async def logout(response: Response):
+async def logout(request: Request, response: Response):
+    user = get_optional_user(request)
+    if user:
+        increment_token_version(user["id"])
     response.delete_cookie("cliper_token")
     return {"ok": True}
 
