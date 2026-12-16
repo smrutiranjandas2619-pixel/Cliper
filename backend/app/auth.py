@@ -1,4 +1,5 @@
 import secrets
+import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -185,14 +186,17 @@ async def signup(payload: SignupRequest, response: Response):
 
     user_id = f"usr_{secrets.token_hex(8)}"
     now = datetime.now(timezone.utc).isoformat()
-    with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO users (id, email, name, password_hash, auth_provider, is_admin, created_at)
-            VALUES (?, ?, ?, ?, 'email', 0, ?)
-            """,
-            (user_id, email, payload.name.strip() or email.split("@")[0], hash_password(payload.password), now),
-        )
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (id, email, name, password_hash, auth_provider, is_admin, created_at)
+                VALUES (?, ?, ?, ?, 'email', 0, ?)
+                """,
+                (user_id, email, payload.name.strip() or email.split("@")[0], hash_password(payload.password), now),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="An account with this email already exists. Please log in.")
     user = get_user_by_id(user_id)
     assert user is not None
     token = create_access_token(user)
@@ -300,15 +304,24 @@ async def google_login(payload: GoogleAuthRequest, response: Response):
     else:
         user_id = f"usr_{secrets.token_hex(8)}"
         now = datetime.now(timezone.utc).isoformat()
-        with get_conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO users (id, email, name, password_hash, auth_provider, google_sub, is_admin, created_at)
-                VALUES (?, ?, ?, NULL, 'google', ?, 0, ?)
-                """,
-                (user_id, email, name, sub_id, now),
-            )
-        user = get_user_by_id(user_id)
+        try:
+            with get_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO users (id, email, name, password_hash, auth_provider, google_sub, is_admin, created_at)
+                    VALUES (?, ?, ?, NULL, 'google', ?, 0, ?)
+                    """,
+                    (user_id, email, name, sub_id, now),
+                )
+            user = get_user_by_id(user_id)
+        except sqlite3.IntegrityError:
+            existing = get_user_by_email(email)
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Account creation conflict. Please try again.",
+                )
+            user = _verify_or_bind_google_user(existing, sub_id)
 
     assert user is not None
     token = create_access_token(user)
