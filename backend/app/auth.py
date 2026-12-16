@@ -166,18 +166,24 @@ def _public_user_payload(user: dict[str, Any], token: str | None = None) -> dict
     return data
 
 
-def _set_auth_cookie(response: Response, token: str) -> None:
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded_proto == "https"
+
+
+def _set_auth_cookie(response: Response, token: str, request: Request) -> None:
     response.set_cookie(
         key="cliper_token",
         value=token,
         httponly=True,
         samesite="lax",
+        secure=_is_https_request(request),
         max_age=settings.jwt_exp_hours * 3600,
     )
 
 
 @auth_router.post("/signup")
-async def signup(payload: SignupRequest, response: Response):
+async def signup(payload: SignupRequest, request: Request, response: Response):
     email = payload.email.lower().strip()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
@@ -200,18 +206,18 @@ async def signup(payload: SignupRequest, response: Response):
     user = get_user_by_id(user_id)
     assert user is not None
     token = create_access_token(user)
-    _set_auth_cookie(response, token)
+    _set_auth_cookie(response, token, request)
     return _public_user_payload(user, token)
 
 
 @auth_router.post("/login")
-async def login(payload: LoginRequest, response: Response):
+async def login(payload: LoginRequest, request: Request, response: Response):
     email = payload.email.lower().strip()
     user = get_user_by_email(email)
     if not user or not verify_password(payload.password, user.get("password_hash")):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     token = create_access_token(user)
-    _set_auth_cookie(response, token)
+    _set_auth_cookie(response, token, request)
     return _public_user_payload(user, token)
 
 
@@ -245,7 +251,7 @@ def _verify_or_bind_google_user(user: dict[str, Any], sub_id: str) -> dict[str, 
 
 
 @auth_router.post("/google")
-async def google_login(payload: GoogleAuthRequest, response: Response):
+async def google_login(payload: GoogleAuthRequest, request: Request, response: Response):
     client_id = (settings.google_client_id or "").strip()
     if not client_id:
         raise HTTPException(
@@ -325,7 +331,7 @@ async def google_login(payload: GoogleAuthRequest, response: Response):
 
     assert user is not None
     token = create_access_token(user)
-    _set_auth_cookie(response, token)
+    _set_auth_cookie(response, token, request)
     return _public_user_payload(user, token)
 
 
@@ -334,7 +340,12 @@ async def logout(request: Request, response: Response):
     user = get_optional_user(request)
     if user:
         increment_token_version(user["id"])
-    response.delete_cookie("cliper_token")
+    response.delete_cookie(
+        "cliper_token",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
     return {"ok": True}
 
 
