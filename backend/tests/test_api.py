@@ -197,8 +197,8 @@ def test_admin_edit_prices_and_fair_use_limit():
     with TestClient(app) as client:
         # Non-admin user blocked from admin panel
         u_res = client.post(
-            "/api/auth/google",
-            json={"email": "user@gmail.com", "name": "Google User"},
+            "/api/auth/signup",
+            json={"email": "user@example.com", "password": "userpass123", "name": "Regular User"},
         )
         assert u_res.status_code == 200
         u_headers = {"Authorization": f"Bearer {u_res.json()['access_token']}"}
@@ -392,3 +392,104 @@ def test_token_version_legacy_migration_and_revocation(tmp_path, monkeypatch):
         # Direct increment_token_version returns incremented version
         assert increment_token_version(user_id) == 5
         assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok4}"}).status_code == 401
+
+
+def test_google_auth_config_and_enforced_verification(monkeypatch):
+    from unittest.mock import MagicMock
+    import httpx
+
+    with TestClient(app) as client:
+        # 1. Config discovery returns empty string when unset and trimmed ID when configured
+        monkeypatch.setattr(settings, "google_client_id", None)
+        cfg_unset = client.get("/api/auth/config")
+        assert cfg_unset.status_code == 200
+        assert cfg_unset.json() == {"google_client_id": ""}
+
+        monkeypatch.setattr(settings, "google_client_id", "  client-123.apps.googleusercontent.com  ")
+        cfg_set = client.get("/api/auth/config")
+        assert cfg_set.status_code == 200
+        assert cfg_set.json() == {"google_client_id": "client-123.apps.googleusercontent.com"}
+
+        # 2. Email-only payload and empty id_token rejected with 422
+        assert client.post("/api/auth/google", json={"email": "attacker@gmail.com", "name": "Attacker"}).status_code == 422
+        assert client.post("/api/auth/google", json={"id_token": ""}).status_code == 422
+
+        # 3. Unconfigured google_client_id (None / empty / whitespace) returns 503
+        for unset_val in (None, "", "   "):
+            monkeypatch.setattr(settings, "google_client_id", unset_val)
+            res_503 = client.post("/api/auth/google", json={"id_token": "some-token"})
+            assert res_503.status_code == 503
+
+        # 4. Configured client_id checks tokeninfo cleanly
+        monkeypatch.setattr(settings, "google_client_id", "client-123.apps.googleusercontent.com")
+
+        # Transport error -> 502
+        with patch("app.auth.httpx.AsyncClient.get", new=AsyncMock(side_effect=httpx.ConnectError("timeout"))):
+            res_502 = client.post("/api/auth/google", json={"id_token": "valid-shape-token"})
+            assert res_502.status_code == 502
+
+        def _make_resp(status_code: int, data: dict):
+            m = MagicMock()
+            m.status_code = status_code
+            m.json.return_value = data
+            return m
+
+        # Non-200 tokeninfo -> 401
+        with patch("app.auth.httpx.AsyncClient.get", new=AsyncMock(return_value=_make_resp(400, {"error": "invalid_token"}))):
+            assert client.post("/api/auth/google", json={"id_token": "bad-token"}).status_code == 401
+
+        # Wrong aud -> 401
+        with patch(
+            "app.auth.httpx.AsyncClient.get",
+            new=AsyncMock(
+                return_value=_make_resp(
+                    200,
+                    {"aud": "other-client", "email": "u@gmail.com", "email_verified": "true", "sub": "sub1"},
+                )
+            ),
+        ):
+            assert client.post("/api/auth/google", json={"id_token": "wrong-aud"}).status_code == 401
+
+        # Unverified email ("false" and False) -> 401
+        for verified_val in ("false", False):
+            with patch(
+                "app.auth.httpx.AsyncClient.get",
+                new=AsyncMock(
+                    return_value=_make_resp(
+                        200,
+                        {
+                            "aud": "client-123.apps.googleusercontent.com",
+                            "email": "u@gmail.com",
+                            "email_verified": verified_val,
+                            "sub": "sub1",
+                        },
+                    )
+                ),
+            ):
+                assert client.post("/api/auth/google", json={"id_token": "unverified"}).status_code == 401
+
+        # Valid tokeninfo -> 200 with access_token, user, subscription
+        with patch(
+            "app.auth.httpx.AsyncClient.get",
+            new=AsyncMock(
+                return_value=_make_resp(
+                    200,
+                    {
+                        "aud": "client-123.apps.googleusercontent.com",
+                        "email": "Verified.User@gmail.com",
+                        "email_verified": "true",
+                        "sub": "google-sub-999",
+                        "name": "Verified Creator",
+                    },
+                )
+            ),
+        ):
+            ok_res = client.post("/api/auth/google", json={"id_token": "good-google-id-token"})
+            assert ok_res.status_code == 200
+            body = ok_res.json()
+            assert "access_token" in body
+            assert body["user"]["email"] == "verified.user@gmail.com"
+            assert body["user"]["auth_provider"] == "google"
+            assert "subscription" in body
+            me_res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
+            assert me_res.status_code == 200
