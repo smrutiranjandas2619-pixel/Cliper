@@ -235,3 +235,160 @@ def test_drawtext_filter_and_stream_copy():
     assert flt is not None and "box=1" in flt
     assert _can_stream_copy("h264", "aac", "mp4", "original", None) is True
     assert _can_stream_copy("h264", "aac", "mp4", "9:16", None) is False
+
+
+def test_jwt_pyjwt_claims_tampering_and_expiration():
+    import time
+    import jwt
+    from app.auth import create_access_token, decode_access_token
+
+    user = {
+        "id": "usr_test123",
+        "email": "jwt@example.com",
+        "is_admin": False,
+        "token_version": 3,
+    }
+    token = create_access_token(user)
+    claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+    assert claims["sub"] == "usr_test123"
+    assert claims["email"] == "jwt@example.com"
+    assert claims["is_admin"] is False
+    assert claims["tv"] == 3
+    assert isinstance(claims["iat"], int)
+    assert isinstance(claims["exp"], int)
+    assert claims["exp"] > claims["iat"]
+
+    decoded = decode_access_token(token)
+    assert decoded is not None and decoded["tv"] == 3
+
+    # Tampered signature
+    parts = token.split(".")
+    tampered_sig = parts[2][:-2] + ("AA" if parts[2][-2:] != "AA" else "BB")
+    tampered_token = f"{parts[0]}.{parts[1]}.{tampered_sig}"
+    assert decode_access_token(tampered_token) is None
+
+    # Wrong signing secret
+    wrong_secret_token = jwt.encode(claims, "wrong-secret-key", algorithm="HS256")
+    assert decode_access_token(wrong_secret_token) is None
+
+    # Expired token
+    now = int(time.time())
+    expired_token = jwt.encode(
+        {"sub": "usr_test123", "iat": now - 100, "exp": now - 10, "tv": 3},
+        settings.jwt_secret,
+        algorithm="HS256",
+    )
+    assert decode_access_token(expired_token) is None
+
+    # Missing required claims (iat or sub)
+    missing_iat = jwt.encode({"sub": "usr_test123", "exp": now + 300, "tv": 3}, settings.jwt_secret, algorithm="HS256")
+    missing_sub = jwt.encode({"iat": now, "exp": now + 300, "tv": 3}, settings.jwt_secret, algorithm="HS256")
+    assert decode_access_token(missing_iat) is None
+    assert decode_access_token(missing_sub) is None
+
+    with TestClient(app) as client:
+        for bad_token in (tampered_token, wrong_secret_token, expired_token, missing_iat, missing_sub):
+            res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {bad_token}"})
+            assert res.status_code == 401
+
+
+def test_token_version_legacy_migration_and_revocation(tmp_path, monkeypatch):
+    import sqlite3
+    from app.db import (
+        get_user_by_id,
+        increment_token_version,
+        update_user_password,
+        update_user_role,
+    )
+
+    legacy_db = tmp_path / "legacy_cliper.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            password_hash TEXT,
+            auth_provider TEXT NOT NULL DEFAULT 'email',
+            google_sub TEXT,
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO users (id, email, name, password_hash, auth_provider, is_admin, created_at)
+        VALUES ('usr_legacy1', 'legacy@example.com', 'Legacy', 'x$y', 'email', 0, '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(settings, "db_path", legacy_db)
+    init_db()
+    init_db()  # Idempotent second run
+
+    with get_conn() as db_conn:
+        cols = [row["name"] for row in db_conn.execute("PRAGMA table_info(users)").fetchall()]
+        assert "token_version" in cols
+        legacy_user = db_conn.execute("SELECT token_version FROM users WHERE id = 'usr_legacy1'").fetchone()
+        assert legacy_user["token_version"] == 1
+
+    with TestClient(app) as client:
+        signup = client.post(
+            "/api/auth/signup",
+            json={"email": "rev@example.com", "password": "password123", "name": "Rev User"},
+        )
+        assert signup.status_code == 200
+        tok1 = signup.json()["access_token"]
+        user_id = signup.json()["user"]["id"]
+        h1 = {"Authorization": f"Bearer {tok1}"}
+
+        assert client.get("/api/auth/me", headers=h1).status_code == 200
+
+        # Logout revokes tok1
+        out_res = client.post("/api/auth/logout", headers=h1)
+        assert out_res.status_code == 200
+        u_after_logout = get_user_by_id(user_id)
+        assert u_after_logout is not None and u_after_logout["token_version"] == 2
+        assert client.get("/api/auth/me", headers=h1).status_code == 401
+        assert client.post(
+            "/api/clip",
+            headers=h1,
+            json={"url": "https://youtu.be/dQw4w9WgXcQ", "segments": [{"label": "A", "start_seconds": 0, "end_seconds": 10}]},
+        ).status_code == 402
+
+        # Re-login gives tok2 with tv=2
+        login2 = client.post("/api/auth/login", json={"email": "rev@example.com", "password": "password123"})
+        assert login2.status_code == 200
+        tok2 = login2.json()["access_token"]
+        h2 = {"Authorization": f"Bearer {tok2}"}
+        assert client.get("/api/auth/me", headers=h2).status_code == 200
+
+        # Password change atomically increments token_version and revokes tok2
+        update_user_password(user_id, "newpassword456")
+        u_after_pw = get_user_by_id(user_id)
+        assert u_after_pw is not None and u_after_pw["token_version"] == 3
+        assert client.get("/api/auth/me", headers=h2).status_code == 401
+
+        login3 = client.post("/api/auth/login", json={"email": "rev@example.com", "password": "newpassword456"})
+        assert login3.status_code == 200
+        tok3 = login3.json()["access_token"]
+        h3 = {"Authorization": f"Bearer {tok3}"}
+        assert client.get("/api/auth/me", headers=h3).status_code == 200
+
+        # Role change atomically increments token_version and revokes tok3
+        update_user_role(user_id, True)
+        u_after_role = get_user_by_id(user_id)
+        assert u_after_role is not None
+        assert u_after_role["token_version"] == 4
+        assert bool(u_after_role["is_admin"]) is True
+        assert client.get("/api/auth/me", headers=h3).status_code == 401
+
+        # Fresh login succeeds and reflects updated role
+        login4 = client.post("/api/auth/login", json={"email": "rev@example.com", "password": "newpassword456"})
+        assert login4.status_code == 200
+        tok4 = login4.json()["access_token"]
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok4}"}).status_code == 200
+
+        # Direct increment_token_version returns incremented version
+        assert increment_token_version(user_id) == 5
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok4}"}).status_code == 401
