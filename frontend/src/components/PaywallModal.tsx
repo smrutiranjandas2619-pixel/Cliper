@@ -21,6 +21,8 @@ import type { CheckoutOrderResponse } from "../types/clip";
 
 type ModalStep = "plans" | "auth" | "checkout";
 
+let cachedGoogleClientId: string | null = null;
+
 export function PaywallModal() {
   const {
     user,
@@ -48,8 +50,8 @@ export function PaywallModal() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
 
-  const [googleClientId, setGoogleClientId] = useState<string>(() =>
-    (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim()
+  const [googleClientId, setGoogleClientId] = useState<string>(
+    () => cachedGoogleClientId ?? (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim()
   );
   const [loadingGoogleConfig, setLoadingGoogleConfig] = useState(false);
   const [gisReady, setGisReady] = useState(false);
@@ -61,6 +63,7 @@ export function PaywallModal() {
   const [error, setError] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
+  const configLoadedRef = useRef(cachedGoogleClientId !== null);
   const busyRef = useRef(false);
   busyRef.current = busy;
   const gisContainerRef = useRef<HTMLDivElement | null>(null);
@@ -102,7 +105,7 @@ export function PaywallModal() {
   }, [paywallOpen, preselectedPlanId, authOnlyMode, user, plans]);
 
   useEffect(() => {
-    if (!paywallOpen) return;
+    if (!paywallOpen || configLoadedRef.current) return;
     let active = true;
     const fallbackClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
     setLoadingGoogleConfig(true);
@@ -112,6 +115,8 @@ export function PaywallModal() {
       .then((cfg) => {
         if (!active) return;
         const resolved = (cfg.google_client_id || "").trim() || fallbackClientId;
+        cachedGoogleClientId = resolved;
+        configLoadedRef.current = true;
         setGoogleClientId(resolved);
       })
       .catch(() => {
