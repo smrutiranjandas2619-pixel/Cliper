@@ -29,7 +29,11 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. Signing in with Google requires a verified Google `id_token`, and submitting an unverified email-only payload to `/api/auth/google` is rejected.
   2. Auth tokens are signed and verified with `PyJWT` (`HS256` checking `exp` and `iat`), and logging out or updating a password or role immediately invalidates prior tokens via `token_version`.
   3. Paid endpoints (`/clip`, `/status`, `/download`) resolve the authenticated user and subscription status once via `request.state` without duplicate SQLite queries between middleware and route dependencies.
-**Plans**: TBD
+**Plans:** 2 plans
+
+Plans:
+- [ ] 01-01-PLAN.md — Backend PyJWT revocation, verified Google id_token auth, and request.state single-read gating
+- [ ] 01-02-PLAN.md — Frontend official Google Identity Services UI, /auth/config discovery, and 401 session cleanup
 **UI hint**: yes
 
 ### Phase 2: Live Razorpay & Stripe Checkout
