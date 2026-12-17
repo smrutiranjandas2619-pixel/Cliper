@@ -425,10 +425,20 @@ def extract_info_with_fallback(
         base_opts.update(extra_opts)
 
     has_cookies = bool(base_opts.get("cookiefile"))
-    profiles: list[tuple[list[str] | None, bool]] = (
-        [(None, False), (None, True), (["web_safari"], True), (["tv"], False)]
+    profiles: list[tuple[list[str] | None, bool, bool]] = (
+        [
+            (None, False, True),
+            (["web_safari"], True, True),
+            (["android_vr"], True, False),
+            (None, True, False),
+        ]
         if has_cookies
-        else [(None, False), (None, True), (["android_vr"], True), (["tv"], False)]
+        else [
+            (None, False, False),
+            (None, True, False),
+            (["android_vr"], True, False),
+            (["tv"], False, False),
+        ]
     )
 
     last_exc: Exception | None = None
@@ -436,11 +446,13 @@ def extract_info_with_fallback(
     collected_logs: list[str] = []
     po_token = (settings.youtube_po_token or "").strip()
 
-    for clients, use_impersonate in profiles:
+    for clients, use_impersonate, use_cookies in profiles:
         if use_impersonate and ImpersonateTarget is None:
             continue
         attempt_logger = _YdlCaptureLogger()
         attempt_opts = dict(base_opts)
+        if not use_cookies:
+            attempt_opts.pop("cookiefile", None)
         attempt_opts["logger"] = attempt_logger
         if use_impersonate and ImpersonateTarget is not None:
             attempt_opts["impersonate"] = ImpersonateTarget("chrome")
