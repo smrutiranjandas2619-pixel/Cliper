@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import gsap from "gsap";
-import { Play, Scissors, Sparkles, X } from "lucide-react";
+import { Play, Scissors, X } from "lucide-react";
 
 interface CliperIntroSplashProps {
   open: boolean;
@@ -34,7 +34,6 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
   const titleWrapRef = useRef<HTMLDivElement | null>(null);
   const brandLettersRef = useRef<HTMLDivElement | null>(null);
   const subtitleRef = useRef<HTMLParagraphElement | null>(null);
-  const badgeRef = useRef<HTMLDivElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
@@ -391,14 +390,6 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
           0
         );
       }
-      if (badgeRef.current) {
-        tl.fromTo(
-          badgeRef.current,
-          { opacity: 0, y: 14 },
-          { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" },
-          1.35
-        );
-      }
       if (brandLettersRef.current) {
         tl.fromTo(
           brandLettersRef.current,
@@ -511,14 +502,6 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
         ref={titleWrapRef}
         className="pointer-events-none relative z-10 flex flex-col items-center px-6 text-center select-none"
       >
-        <div
-          ref={badgeRef}
-          className="mb-4 inline-flex items-center gap-2 rounded-full border border-violet-400/35 bg-slate-900/75 px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.22em] text-violet-200 shadow-lg shadow-violet-950/50 backdrop-blur-md"
-        >
-          <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
-          <span>Antigravity 3D Engine</span>
-        </div>
-
         <div
           ref={brandLettersRef}
           className={`flex items-center gap-3 text-4xl font-extrabold tracking-[0.14em] sm:text-6xl ${
