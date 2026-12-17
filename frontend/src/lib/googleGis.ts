@@ -55,11 +55,13 @@ export function loadGoogleGisScript(): Promise<void> {
       if (window.google?.accounts?.id) {
         resolve();
       } else {
+        script.remove();
         gisLoadPromise = null;
         reject(new Error("Google Sign-In could not load in this browser."));
       }
     };
     script.onerror = () => {
+      script.remove();
       gisLoadPromise = null;
       reject(new Error("Google Sign-In could not load in this browser."));
     };
