@@ -267,8 +267,8 @@ def test_jwt_pyjwt_claims_tampering_and_expiration():
     tampered_token = f"{parts[0]}.{parts[1]}.{tampered_sig}"
     assert decode_access_token(tampered_token) is None
 
-    # Wrong signing secret
-    wrong_secret_token = jwt.encode(claims, "wrong-secret-key", algorithm="HS256")
+    # Wrong signing secret (>= 32 bytes to satisfy RFC 7518 HS256 minimum key length)
+    wrong_secret_token = jwt.encode(claims, "wrong-secret-key-at-least-32-bytes-long!", algorithm="HS256")
     assert decode_access_token(wrong_secret_token) is None
 
     # Expired token
@@ -493,6 +493,62 @@ def test_google_auth_config_and_enforced_verification(monkeypatch):
             assert "subscription" in body
             me_res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
             assert me_res.status_code == 200
+
+        # Non-JSON or non-dict 200 tokeninfo response -> 502 (WR-01)
+        bad_json_resp = MagicMock()
+        bad_json_resp.status_code = 200
+        bad_json_resp.json.side_effect = ValueError("invalid json")
+        with patch("app.auth.httpx.AsyncClient.get", new=AsyncMock(return_value=bad_json_resp)):
+            assert client.post("/api/auth/google", json={"id_token": "html-proxy-page"}).status_code == 502
+
+        with patch("app.auth.httpx.AsyncClient.get", new=AsyncMock(return_value=_make_resp(200, ["not-a-dict"]))):
+            assert client.post("/api/auth/google", json={"id_token": "list-json"}).status_code == 502
+
+        # Existing Google user with mismatched sub -> 401 (CR-01)
+        with patch(
+            "app.auth.httpx.AsyncClient.get",
+            new=AsyncMock(
+                return_value=_make_resp(
+                    200,
+                    {
+                        "aud": "client-123.apps.googleusercontent.com",
+                        "email": "verified.user@gmail.com",
+                        "email_verified": "true",
+                        "sub": "different-google-sub-000",
+                    },
+                )
+            ),
+        ):
+            mismatch_res = client.post("/api/auth/google", json={"id_token": "wrong-sub-token"})
+            assert mismatch_res.status_code == 401
+
+        # Existing email/password user cannot be hijacked via Google login -> 409 (CR-01)
+        email_signup = client.post(
+            "/api/auth/signup",
+            json={"email": "victim@gmail.com", "password": "secret-password", "name": "Victim"},
+            headers={"x-forwarded-proto": "https"},
+        )
+        assert email_signup.status_code == 200
+        set_cookie_hdr = email_signup.headers.get("set-cookie", "").lower()
+        assert "httponly" in set_cookie_hdr
+        assert "secure" in set_cookie_hdr
+
+        with patch(
+            "app.auth.httpx.AsyncClient.get",
+            new=AsyncMock(
+                return_value=_make_resp(
+                    200,
+                    {
+                        "aud": "client-123.apps.googleusercontent.com",
+                        "email": "victim@gmail.com",
+                        "email_verified": "true",
+                        "sub": "google-sub-victim",
+                    },
+                )
+            ),
+        ):
+            hijack_res = client.post("/api/auth/google", json={"id_token": "victim-google-token"})
+            assert hijack_res.status_code == 409
 
 
 def test_request_state_single_read_on_paid_endpoints(tmp_path, monkeypatch):
