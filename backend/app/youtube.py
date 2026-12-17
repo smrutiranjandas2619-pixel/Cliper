@@ -112,7 +112,17 @@ def _is_bot_check_error(msg: str) -> bool:
         "confirm you're not a bot" in msg
         or "confirm you\u2019re not a bot" in msg
         or ("not a bot" in msg and "sign in" in msg)
+        or "how-do-i-pass-cookies" in msg
+        or "cookies-from-browser" in msg
     )
+
+
+def _sanitize_ytdlp_reason(exc: Exception) -> str:
+    text = re.sub(r"https?://\S+", "", str(exc)).strip()
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[A-Za-z0-9_-]{6,}:\s*)?", "", text, flags=re.IGNORECASE)
+    first_sentence = text.split(". Use ")[0].split(" See ")[0].strip(" .")
+    return first_sentence[:140]
 
 
 def _is_definitive_video_error(msg: str) -> bool:
@@ -180,14 +190,29 @@ def map_ytdlp_error(exc: Exception) -> HTTPException:
                 "Add YOUTUBE_COOKIES or YT_DLP_PROXY in your Render environment settings, or run Cliper locally."
             ),
         )
+    if "429" in msg or "too many requests" in msg:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "YouTube rate-limited this server IP (HTTP 429). "
+                "Wait a few minutes or configure YOUTUBE_COOKIES / YT_DLP_PROXY in Render Environment."
+            ),
+        )
+    if "timed out" in msg or "timeout" in msg:
+        return HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Timed out connecting to YouTube from this server. Please retry in a moment.",
+        )
     if "no supported javascript runtime" in msg or "nsig extraction failed" in msg:
         return HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="YouTube signature challenge could not be solved right now. Please try again in a moment.",
         )
+    reason = _sanitize_ytdlp_reason(exc)
+    suffix = f" ({reason})" if reason else ""
     return HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
-        detail="Could not fetch video information from YouTube right now. Please verify the link and try again.",
+        detail=f"Could not fetch video information from YouTube right now{suffix}. Please verify the link and try again.",
     )
 
 
@@ -337,12 +362,15 @@ def build_ydl_base_opts() -> dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "socket_timeout": 20,
-        "retries": 2,
-        "extractor_retries": 2,
-        "js_runtimes": {"deno": {}, "node": {}, "quickjs": {}},
+        "socket_timeout": 12,
+        "retries": 1,
+        "extractor_retries": 1,
+        "js_runtimes": {"node": {}, "deno": {}, "quickjs": {}},
+        "remote_components": ["ejs:github"],
         "http_headers": {"Accept-Language": "en-US,en;q=0.9"},
     }
+    if settings.yt_dlp_force_ipv4:
+        opts["source_address"] = "0.0.0.0"
     if settings.yt_dlp_proxy and settings.yt_dlp_proxy.strip():
         opts["proxy"] = settings.yt_dlp_proxy.strip()
     cookiefile = _resolve_youtube_cookiefile()
@@ -364,9 +392,9 @@ def extract_info_with_fallback(
 
     has_cookies = bool(base_opts.get("cookiefile"))
     client_profiles: list[list[str] | None] = (
-        [None, ["web", "web_safari"], ["android_vr", "tv"], ["tv", "web_embedded"]]
+        [None, ["web_safari"], ["tv"]]
         if has_cookies
-        else [None, ["android_vr", "tv"], ["tv", "web_embedded"], ["ios", "web_safari"]]
+        else [None, ["android_vr"], ["tv"]]
     )
 
     last_exc: Exception | None = None

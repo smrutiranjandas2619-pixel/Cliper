@@ -718,6 +718,19 @@ def test_youtube_bot_error_mapping_and_fallback_extraction(tmp_path, monkeypatch
     assert bot_err.status_code == 503
     assert "bot check" in bot_err.detail.lower()
 
+    rate_err = yt_mod.map_ytdlp_error(Exception("HTTP Error 429: Too Many Requests"))
+    assert rate_err.status_code == 503
+
+    timeout_err = yt_mod.map_ytdlp_error(Exception("Unable to download API page: The read operation timed out"))
+    assert timeout_err.status_code == 504
+
+    sanitized_err = yt_mod.map_ytdlp_error(
+        Exception("ERROR: [youtube] Fghb_ONEqDA: Failed to extract any player response. See https://github.com/yt-dlp")
+    )
+    assert sanitized_err.status_code == 502
+    assert "Failed to extract any player response" in sanitized_err.detail
+    assert "https://" not in sanitized_err.detail
+
     monkeypatch.setattr(settings, "temp_dir", tmp_path)
     cookie_txt = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\t1\n"
     monkeypatch.setattr(

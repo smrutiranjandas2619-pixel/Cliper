@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     youtube_cookies_file: str | None = None
     yt_dlp_proxy: str | None = None
     youtube_po_token: str | None = None
+    yt_dlp_force_ipv4: bool = False
 
 
 settings = Settings()
