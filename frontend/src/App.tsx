@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ThemeProvider } from "./context/ThemeContext";
 import { I18nProvider } from "./context/I18nContext";
@@ -9,6 +9,7 @@ import { Footer } from "./components/Footer";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { PaywallModal } from "./components/PaywallModal";
 import { RenewBanner } from "./components/RenewBanner";
+import { CliperIntroSplash } from "./components/CliperIntroSplash";
 import { HomePage } from "./pages/HomePage";
 import { PricingPage } from "./pages/PricingPage";
 import { HowItWorksPage } from "./pages/HowItWorksPage";
@@ -19,8 +20,28 @@ import { ShareClipPage } from "./pages/ShareClipPage";
 import { AdminPage } from "./pages/AdminPage";
 import { RefundPolicyPage } from "./pages/RefundPolicyPage";
 
+const INTRO_SEEN_KEY = "cliper_intro_seen";
+
 export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [introOpen, setIntroOpen] = useState<boolean>(() => {
+    try {
+      const path = window.location.pathname;
+      if (path !== "/" && path !== "") return false;
+      return sessionStorage.getItem(INTRO_SEEN_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
+
+  const handleIntroComplete = useCallback(() => {
+    try {
+      sessionStorage.setItem(INTRO_SEEN_KEY, "1");
+    } catch {
+      // Ignore storage failures
+    }
+    setIntroOpen(false);
+  }, []);
 
   return (
     <ThemeProvider>
@@ -28,12 +49,13 @@ export function App() {
         <AuthProvider>
           <HistoryProvider>
             <BrowserRouter>
+              <CliperIntroSplash open={introOpen} onComplete={handleIntroComplete} />
               <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
                 <Header onOpenHistory={() => setHistoryOpen(true)} />
                 <RenewBanner />
                 <main className="flex-1">
                   <Routes>
-                    <Route path="/" element={<HomePage />} />
+                    <Route path="/" element={<HomePage onReplayIntro={() => setIntroOpen(true)} />} />
                     <Route path="/pricing" element={<PricingPage />} />
                     <Route path="/how-it-works" element={<HowItWorksPage />} />
                     <Route path="/faq" element={<FaqPage />} />

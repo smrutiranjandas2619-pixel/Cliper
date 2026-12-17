@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useGSAP } from "@gsap/react";
+import gsap from "gsap";
 import {
   AlertCircle,
   Download,
   Film,
   Link2,
   Loader2,
+  Play,
   Scissors,
   ShieldCheck,
   Sliders,
@@ -24,6 +27,7 @@ import type {
 import { useI18n } from "../context/I18nContext";
 import { useHistory } from "../context/HistoryContext";
 import { useAuth } from "../context/AuthContext";
+import { Hero3DBackdrop } from "../components/Hero3DBackdrop";
 import { VideoPreview } from "../components/VideoPreview";
 import { TimelineSlider } from "../components/TimelineSlider";
 import { ClipSegmentList } from "../components/ClipSegmentList";
@@ -44,7 +48,12 @@ function makeSegment(index: number, start: number, end: number): ClipSegment {
   };
 }
 
-export function HomePage() {
+interface HomePageProps {
+  onReplayIntro?: () => void;
+}
+
+export function HomePage({ onReplayIntro }: HomePageProps) {
+  const heroContainerRef = useRef<HTMLDivElement | null>(null);
   const { t } = useI18n();
   const { addHistoryEntry } = useHistory();
   const {
@@ -55,6 +64,22 @@ export function HomePage() {
     refreshSession,
     clearAuthSession,
   } = useAuth();
+
+  useGSAP(
+    () => {
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (reduced) return;
+      gsap.from(".hero-stagger", {
+        y: 18,
+        opacity: 0,
+        duration: 0.65,
+        stagger: 0.08,
+        ease: "power3.out",
+        clearProps: "transform",
+      });
+    },
+    { scope: heroContainerRef }
+  );
 
   const [urlInput, setUrlInput] = useState("");
   const [fetchingInfo, setFetchingInfo] = useState(false);
@@ -425,7 +450,11 @@ export function HomePage() {
   return (
     <div className="mx-auto max-w-6xl space-y-10 px-4 py-8 sm:px-6 sm:py-12">
       {/* Hero & URL Input */}
-      <section className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-10 dark:border-slate-800 dark:bg-slate-900/70">
+      <section
+        ref={heroContainerRef}
+        className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-10 dark:border-slate-800 dark:bg-slate-900/70"
+      >
+        <Hero3DBackdrop />
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -top-24 right-0 h-64 w-64 rounded-full bg-violet-600/15 blur-3xl"
@@ -435,21 +464,33 @@ export function HomePage() {
           className="pointer-events-none absolute -bottom-24 left-0 h-64 w-64 rounded-full bg-blue-600/15 blur-3xl"
         />
 
-        <div className="relative mx-auto max-w-3xl text-center">
-          <div className="inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-4 py-1.5 text-xs font-bold text-violet-700 dark:text-violet-300">
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>4K Ready • Zero Watermarks • Passes from ₹49</span>
+        <div className="relative z-10 mx-auto max-w-3xl text-center">
+          <div className="hero-stagger flex flex-wrap items-center justify-center gap-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-4 py-1.5 text-xs font-bold text-violet-700 dark:text-violet-300">
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>4K Ready • Zero Watermarks • Passes from ₹49</span>
+            </div>
+            {onReplayIntro && (
+              <button
+                type="button"
+                onClick={onReplayIntro}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-300/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur-sm transition hover:border-violet-500/40 hover:text-violet-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-violet-400/50 dark:hover:text-violet-300"
+              >
+                <Play className="h-3 w-3 fill-current text-violet-500" />
+                <span>Replay 3D Intro</span>
+              </button>
+            )}
           </div>
 
-          <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl dark:text-white">
+          <h1 className="hero-stagger mt-4 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl dark:text-white">
             <span className="brand-gradient-text">{t("heroTitle")}</span>
           </h1>
 
-          <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-300">
+          <p className="hero-stagger mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-300">
             {t("heroSubtitle")}
           </p>
 
-          <form onSubmit={handleFetchVideo} className="mt-7 flex flex-col gap-3 sm:flex-row">
+          <form onSubmit={handleFetchVideo} className="hero-stagger mt-7 flex flex-col gap-3 sm:flex-row">
             <div className="relative flex-1">
               <Link2 className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
               <input
