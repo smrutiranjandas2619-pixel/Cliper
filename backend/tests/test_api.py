@@ -725,11 +725,25 @@ def test_youtube_bot_error_mapping_and_fallback_extraction(tmp_path, monkeypatch
     assert timeout_err.status_code == 504
 
     sanitized_err = yt_mod.map_ytdlp_error(
-        Exception("ERROR: [youtube] Fghb_ONEqDA: Failed to extract any player response. See https://github.com/yt-dlp")
+        Exception("ERROR: [youtube] Fghb_ONEqDA: Failed to extract any player response; please report this issue on https://github.com")
     )
     assert sanitized_err.status_code == 502
-    assert "Failed to extract any player response" in sanitized_err.detail
-    assert "https://" not in sanitized_err.detail
+    assert "please report" not in sanitized_err.detail.lower()
+
+    captured_bot = yt_mod.map_ytdlp_error(
+        Exception("ERROR: [youtube] Fghb_ONEqDA: Failed to extract any player response"),
+        ["WARNING: [youtube] Fghb_ONEqDA: Sign in to confirm you're not a bot"],
+    )
+    assert captured_bot.status_code == 503
+    assert "bot check" in captured_bot.detail.lower()
+
+    captured_warn_502 = yt_mod.map_ytdlp_error(
+        Exception("ERROR: [youtube] Fghb_ONEqDA: Failed to extract any player response; please report this issue"),
+        ["WARNING: [youtube] Unable to download API page: HTTP Error 403: Forbidden"],
+    )
+    assert captured_warn_502.status_code == 502
+    assert "HTTP Error 403" in captured_warn_502.detail
+    assert "please report" not in captured_warn_502.detail
 
     monkeypatch.setattr(settings, "temp_dir", tmp_path)
     cookie_txt = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\t1\n"

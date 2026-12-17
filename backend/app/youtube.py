@@ -11,6 +11,11 @@ from fastapi import HTTPException, status
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
+try:
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+except Exception:  # pragma: no cover - optional extra
+    ImpersonateTarget = None  # type: ignore[assignment]
+
 from app.config import settings
 from app.models import AudioTrackOption, QualityOption, SubtitleOption, VideoInfoResponse
 
@@ -107,6 +112,26 @@ def extract_youtube_id(raw_url: str) -> str:
     return video_id
 
 
+class _YdlCaptureLogger:
+    """Capture yt-dlp warnings/errors cleanly without printing noisy console noise."""
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def debug(self, msg: str) -> None:
+        return
+
+    def warning(self, msg: str) -> None:
+        cleaned = str(msg).strip()
+        if cleaned:
+            self.messages.append(cleaned)
+
+    def error(self, msg: str) -> None:
+        cleaned = str(msg).strip()
+        if cleaned:
+            self.messages.append(cleaned)
+
+
 def _is_bot_check_error(msg: str) -> bool:
     return (
         "confirm you're not a bot" in msg
@@ -114,14 +139,22 @@ def _is_bot_check_error(msg: str) -> bool:
         or ("not a bot" in msg and "sign in" in msg)
         or "how-do-i-pass-cookies" in msg
         or "cookies-from-browser" in msg
+        or "your ip is likely being blocked by youtube" in msg
     )
 
 
-def _sanitize_ytdlp_reason(exc: Exception) -> str:
-    text = re.sub(r"https?://\S+", "", str(exc)).strip()
+def _sanitize_ytdlp_reason(exc: Exception, captured_logs: list[str] | None = None) -> str:
+    candidates = list(captured_logs or []) + [str(exc)]
+    picked = str(exc)
+    for item in candidates:
+        low = item.lower()
+        if "failed to extract any player response" not in low and "please report this issue" not in low:
+            picked = item
+            break
+    text = re.sub(r"https?://\S+", "", picked).strip()
     text = re.sub(r"\s+", " ", text)
-    text = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[A-Za-z0-9_-]{6,}:\s*)?", "", text, flags=re.IGNORECASE)
-    first_sentence = text.split(". Use ")[0].split(" See ")[0].strip(" .")
+    text = re.sub(r"^(?:ERROR|WARNING):\s*(?:\[[^\]]+\]\s*[A-Za-z0-9_-]{6,}:\s*)?", "", text, flags=re.IGNORECASE)
+    first_sentence = text.split(". Use ")[0].split(" See ")[0].split("; please report")[0].strip(" .")
     return first_sentence[:140]
 
 
@@ -148,10 +181,11 @@ def _is_definitive_video_error(msg: str) -> bool:
     )
 
 
-def map_ytdlp_error(exc: Exception) -> HTTPException:
-    """Convert raw yt-dlp exceptions into clear, user-friendly HTTP errors."""
-    logger.warning("yt-dlp error: %s", exc)
-    msg = str(exc).lower()
+def map_ytdlp_error(exc: Exception, captured_logs: list[str] | None = None) -> HTTPException:
+    """Convert raw yt-dlp exceptions and captured warnings into clear, user-friendly HTTP errors."""
+    logs = list(captured_logs or getattr(exc, "_ytdlp_logs", []) or [])
+    logger.warning("yt-dlp error: %s | captured_warnings=%s", exc, logs[-4:])
+    msg = (str(exc) + "\n" + "\n".join(logs)).lower()
     if "private video" in msg or "this video is private" in msg:
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -208,7 +242,7 @@ def map_ytdlp_error(exc: Exception) -> HTTPException:
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="YouTube signature challenge could not be solved right now. Please try again in a moment.",
         )
-    reason = _sanitize_ytdlp_reason(exc)
+    reason = _sanitize_ytdlp_reason(exc, logs)
     suffix = f" ({reason})" if reason else ""
     return HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
@@ -391,18 +425,25 @@ def extract_info_with_fallback(
         base_opts.update(extra_opts)
 
     has_cookies = bool(base_opts.get("cookiefile"))
-    client_profiles: list[list[str] | None] = (
-        [None, ["web_safari"], ["tv"]]
+    profiles: list[tuple[list[str] | None, bool]] = (
+        [(None, False), (None, True), (["web_safari"], True), (["tv"], False)]
         if has_cookies
-        else [None, ["android_vr"], ["tv"]]
+        else [(None, False), (None, True), (["android_vr"], True), (["tv"], False)]
     )
 
     last_exc: Exception | None = None
     bot_exc: Exception | None = None
+    collected_logs: list[str] = []
     po_token = (settings.youtube_po_token or "").strip()
 
-    for clients in client_profiles:
+    for clients, use_impersonate in profiles:
+        if use_impersonate and ImpersonateTarget is None:
+            continue
+        attempt_logger = _YdlCaptureLogger()
         attempt_opts = dict(base_opts)
+        attempt_opts["logger"] = attempt_logger
+        if use_impersonate and ImpersonateTarget is not None:
+            attempt_opts["impersonate"] = ImpersonateTarget("chrome")
         yt_args: dict[str, Any] = {}
         if clients is not None:
             yt_args["player_client"] = clients
@@ -415,23 +456,27 @@ def extract_info_with_fallback(
             with YoutubeDL(attempt_opts) as ydl:
                 return ydl.extract_info(canonical_url, download=download)
         except Exception as exc:
-            msg = str(exc).lower()
+            collected_logs.extend(attempt_logger.messages)
+            combined_msg = (str(exc) + "\n" + "\n".join(attempt_logger.messages)).lower()
             logger.warning(
-                "yt-dlp extraction failed (clients=%s, url=%s): %s",
+                "yt-dlp extraction failed (clients=%s, impersonate=%s, url=%s): %s | logs=%s",
                 clients or "default",
+                use_impersonate,
                 canonical_url,
                 exc,
+                attempt_logger.messages[-3:],
             )
             last_exc = exc
-            if _is_bot_check_error(msg) and bot_exc is None:
+            if _is_bot_check_error(combined_msg) and bot_exc is None:
                 bot_exc = exc
-            if _is_definitive_video_error(msg):
+            if _is_definitive_video_error(combined_msg):
+                setattr(exc, "_ytdlp_logs", collected_logs)
                 raise
 
-    if bot_exc is not None:
-        raise bot_exc
-    assert last_exc is not None
-    raise last_exc
+    target_exc = bot_exc if bot_exc is not None else last_exc
+    assert target_exc is not None
+    setattr(target_exc, "_ytdlp_logs", collected_logs)
+    raise target_exc
 
 
 def _fetch_info_sync(canonical_url: str) -> dict[str, Any]:
