@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
 
+    # YouTube / yt-dlp extraction helpers for cloud deployments
+    youtube_cookies: str | None = None
+    youtube_cookies_file: str | None = None
+    yt_dlp_proxy: str | None = None
+    youtube_po_token: str | None = None
+
 
 settings = Settings()
 settings.temp_dir.mkdir(parents=True, exist_ok=True)

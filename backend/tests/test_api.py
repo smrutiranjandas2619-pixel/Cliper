@@ -708,3 +708,60 @@ def test_request_state_single_read_on_paid_endpoints(tmp_path, monkeypatch):
         assert auth_mod.get_optional_user(req) is None
         assert counts["decode"] == 1
         assert counts["user"] == 0
+
+
+def test_youtube_bot_error_mapping_and_fallback_extraction(tmp_path, monkeypatch):
+    import base64
+    from app import youtube as yt_mod
+
+    bot_err = yt_mod.map_ytdlp_error(Exception("ERROR: [youtube] x: Sign in to confirm you're not a bot."))
+    assert bot_err.status_code == 503
+    assert "bot check" in bot_err.detail.lower()
+
+    monkeypatch.setattr(settings, "temp_dir", tmp_path)
+    cookie_txt = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\t1\n"
+    monkeypatch.setattr(
+        settings,
+        "youtube_cookies",
+        "base64:" + base64.b64encode(cookie_txt.encode("utf-8")).decode("ascii"),
+    )
+    monkeypatch.setattr(settings, "yt_dlp_proxy", "http://127.0.0.1:8888")
+
+    attempts = []
+
+    class FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            attempts.append(self.opts.get("extractor_args"))
+            if len(attempts) == 1:
+                raise yt_mod.DownloadError("Sign in to confirm you're not a bot")
+            return {"id": "Fghb_ONEqDA", "title": "Recovered Video"}
+
+    with patch.object(yt_mod, "YoutubeDL", FakeYDL):
+        info = yt_mod.extract_info_with_fallback("https://www.youtube.com/watch?v=Fghb_ONEqDA", {"skip_download": True})
+    assert info["id"] == "Fghb_ONEqDA"
+    assert len(attempts) == 2
+    assert (tmp_path / ".yt_cookies.txt").read_text(encoding="utf-8") == cookie_txt
+
+    # Private video errors must fail fast without cycling through fallback clients
+    fast_fail_attempts = 0
+
+    class FastFailYDL(FakeYDL):
+        def extract_info(self, url, download=False):
+            nonlocal fast_fail_attempts
+            fast_fail_attempts += 1
+            raise yt_mod.DownloadError("Private video. Sign in if you've been granted access")
+
+    with patch.object(yt_mod, "YoutubeDL", FastFailYDL):
+        with pytest.raises(yt_mod.DownloadError):
+            yt_mod.extract_info_with_fallback("https://www.youtube.com/watch?v=Fghb_ONEqDA")
+    assert fast_fail_attempts == 1
+

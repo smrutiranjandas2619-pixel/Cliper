@@ -1,5 +1,9 @@
 import asyncio
+import base64
+import logging
+import os
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -7,7 +11,10 @@ from fastapi import HTTPException, status
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
+from app.config import settings
 from app.models import AudioTrackOption, QualityOption, SubtitleOption, VideoInfoResponse
+
+logger = logging.getLogger("cliper.youtube")
 
 
 YOUTUBE_HOSTS = {
@@ -100,8 +107,40 @@ def extract_youtube_id(raw_url: str) -> str:
     return video_id
 
 
+def _is_bot_check_error(msg: str) -> bool:
+    return (
+        "confirm you're not a bot" in msg
+        or "confirm you\u2019re not a bot" in msg
+        or ("not a bot" in msg and "sign in" in msg)
+    )
+
+
+def _is_definitive_video_error(msg: str) -> bool:
+    return any(
+        needle in msg
+        for needle in (
+            "private video",
+            "this video is private",
+            "sign in to confirm your age",
+            "age-restricted",
+            "age gate",
+            "members-only",
+            "join this channel",
+            "video unavailable",
+            "has been removed",
+            "does not exist",
+            "copyright",
+            "blocked it in your country",
+            "not available in your country",
+            "live event will begin",
+            "is_live",
+        )
+    )
+
+
 def map_ytdlp_error(exc: Exception) -> HTTPException:
     """Convert raw yt-dlp exceptions into clear, user-friendly HTTP errors."""
+    logger.warning("yt-dlp error: %s", exc)
     msg = str(exc).lower()
     if "private video" in msg or "this video is private" in msg:
         return HTTPException(
@@ -132,6 +171,19 @@ def map_ytdlp_error(exc: Exception) -> HTTPException:
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Ongoing live streams cannot be clipped until the stream finishes.",
+        )
+    if _is_bot_check_error(msg):
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "YouTube temporarily blocked automated requests from this server IP (bot check). "
+                "Add YOUTUBE_COOKIES or YT_DLP_PROXY in your Render environment settings, or run Cliper locally."
+            ),
+        )
+    if "no supported javascript runtime" in msg or "nsig extraction failed" in msg:
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="YouTube signature challenge could not be solved right now. Please try again in a moment.",
         )
     return HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
@@ -250,16 +302,119 @@ def _parse_subtitles(info: dict[str, Any]) -> list[SubtitleOption]:
     return sorted(seen.values(), key=lambda s: (1 if s.is_auto else 0, s.label.lower()))
 
 
-def _fetch_info_sync(canonical_url: str) -> dict[str, Any]:
-    ydl_opts = {
+def _resolve_youtube_cookiefile() -> str | None:
+    if settings.youtube_cookies_file:
+        cookie_path = Path(settings.youtube_cookies_file).expanduser()
+        if cookie_path.is_file():
+            return str(cookie_path)
+
+    raw_cookies = (settings.youtube_cookies or "").strip()
+    if not raw_cookies:
+        return None
+
+    if raw_cookies.startswith("base64:"):
+        try:
+            decoded = base64.b64decode(raw_cookies[7:].strip()).decode("utf-8")
+        except Exception as exc:
+            logger.warning("Failed to decode base64 YOUTUBE_COOKIES: %s", exc)
+            return None
+    else:
+        decoded = raw_cookies.replace("\\n", "\n")
+
+    target = settings.temp_dir / ".yt_cookies.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(decoded, encoding="utf-8")
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    return str(target)
+
+
+def build_ydl_base_opts() -> dict[str, Any]:
+    """Return shared yt-dlp options configured with JS runtimes, retries, proxy, and optional cookies."""
+    opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
-        "skip_download": True,
         "noplaylist": True,
-        "extract_flat": False,
+        "socket_timeout": 20,
+        "retries": 2,
+        "extractor_retries": 2,
+        "js_runtimes": {"deno": {}, "node": {}, "quickjs": {}},
+        "http_headers": {"Accept-Language": "en-US,en;q=0.9"},
     }
-    with YoutubeDL(ydl_opts) as ydl:
-        return ydl.extract_info(canonical_url, download=False)
+    if settings.yt_dlp_proxy and settings.yt_dlp_proxy.strip():
+        opts["proxy"] = settings.yt_dlp_proxy.strip()
+    cookiefile = _resolve_youtube_cookiefile()
+    if cookiefile:
+        opts["cookiefile"] = cookiefile
+    return opts
+
+
+def extract_info_with_fallback(
+    canonical_url: str,
+    extra_opts: dict[str, Any] | None = None,
+    *,
+    download: bool = False,
+) -> dict[str, Any]:
+    """Run yt-dlp extract_info across resilient YouTube player_client profiles."""
+    base_opts = build_ydl_base_opts()
+    if extra_opts:
+        base_opts.update(extra_opts)
+
+    has_cookies = bool(base_opts.get("cookiefile"))
+    client_profiles: list[list[str] | None] = (
+        [None, ["web", "web_safari"], ["android_vr", "tv"], ["tv", "web_embedded"]]
+        if has_cookies
+        else [None, ["android_vr", "tv"], ["tv", "web_embedded"], ["ios", "web_safari"]]
+    )
+
+    last_exc: Exception | None = None
+    bot_exc: Exception | None = None
+    po_token = (settings.youtube_po_token or "").strip()
+
+    for clients in client_profiles:
+        attempt_opts = dict(base_opts)
+        yt_args: dict[str, Any] = {}
+        if clients is not None:
+            yt_args["player_client"] = clients
+        if po_token:
+            yt_args["po_token"] = [po_token]
+        if yt_args:
+            attempt_opts["extractor_args"] = {"youtube": yt_args}
+
+        try:
+            with YoutubeDL(attempt_opts) as ydl:
+                return ydl.extract_info(canonical_url, download=download)
+        except Exception as exc:
+            msg = str(exc).lower()
+            logger.warning(
+                "yt-dlp extraction failed (clients=%s, url=%s): %s",
+                clients or "default",
+                canonical_url,
+                exc,
+            )
+            last_exc = exc
+            if _is_bot_check_error(msg) and bot_exc is None:
+                bot_exc = exc
+            if _is_definitive_video_error(msg):
+                raise
+
+    if bot_exc is not None:
+        raise bot_exc
+    assert last_exc is not None
+    raise last_exc
+
+
+def _fetch_info_sync(canonical_url: str) -> dict[str, Any]:
+    return extract_info_with_fallback(
+        canonical_url,
+        {
+            "skip_download": True,
+            "extract_flat": False,
+        },
+        download=False,
+    )
 
 
 async def fetch_video_info(raw_url: str) -> VideoInfoResponse:

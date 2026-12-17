@@ -10,14 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
-from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError, download_range_func
 
 from app.config import settings
 from app.db import get_conn
 from app.models import ClipFileResult, ClipRequest
 from app.queue_manager import queue_manager
-from app.youtube import extract_youtube_id, map_ytdlp_error
+from app.youtube import extract_info_with_fallback, extract_youtube_id, map_ytdlp_error
 
 logger = logging.getLogger("cliper.processor")
 
@@ -280,9 +279,8 @@ def _download_media_sync(
             }
         )
 
-    with YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(canonical_url, download=True)
-        return {"info": info, "pad_start": pad_start}
+    info = extract_info_with_fallback(canonical_url, ydl_opts, download=True)
+    return {"info": info, "pad_start": pad_start}
 
 
 def _aspect_crop_filter(aspect_ratio: str) -> str | None:

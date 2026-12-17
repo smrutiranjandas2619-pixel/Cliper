@@ -39,3 +39,9 @@ services:
         value: ""
       - key: GOOGLE_CLIENT_ID
         value: ""
+      - key: YOUTUBE_COOKIES
+        sync: false
+      - key: YT_DLP_PROXY
+        sync: false
+      - key: YOUTUBE_PO_TOKEN
+        sync: false

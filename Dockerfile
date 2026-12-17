@@ -6,13 +6,15 @@ RUN npm ci || npm install
 COPY frontend/ .
 RUN npm run build
 
-# Stage 2: FastAPI + yt-dlp + FFmpeg serving both API and built frontend
+# Stage 2: FastAPI + yt-dlp + FFmpeg + Deno (for yt-dlp JS challenges)
 FROM python:3.11-slim
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     fonts-dejavu-core \
     ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && deno --version
 
 WORKDIR /app/backend
 COPY backend/requirements.txt .
