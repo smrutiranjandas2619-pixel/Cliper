@@ -36,9 +36,6 @@ let gisLoadPromise: Promise<void> | null = null;
 
 /** Lazily inject the official Google Identity Services script once per page load. */
 export function loadGoogleGisScript(): Promise<void> {
-  if (typeof window === "undefined") {
-    return Promise.reject(new Error("Browser environment required."));
-  }
   if (window.google?.accounts?.id) {
     return Promise.resolve();
   }
