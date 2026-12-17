@@ -474,7 +474,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
               <button
                 type="button"
                 onClick={onReplayIntro}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-300/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur-sm transition hover:border-violet-500/40 hover:text-violet-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-violet-400/50 dark:hover:text-violet-300"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-300/80 bg-white/80 px-3.5 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur-sm transition hover:border-violet-500/40 hover:text-violet-600 active:scale-95 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-violet-400/50 dark:hover:text-violet-300"
               >
                 <Play className="h-3 w-3 fill-current text-violet-500" />
                 <span>Replay 3D Intro</span>

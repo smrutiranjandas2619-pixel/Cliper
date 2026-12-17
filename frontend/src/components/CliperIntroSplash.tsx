@@ -95,19 +95,22 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
     try {
       const width = host.clientWidth || window.innerWidth;
       const height = host.clientHeight || window.innerHeight;
+      const aspect = width / Math.max(1, height);
+      const isCompact = width < 768;
+      const targetRigScale = aspect < 1 ? Math.max(0.62, Math.min(0.95, aspect * 1.18)) : 1;
 
       const scene = new THREE.Scene();
       scene.fog = new THREE.FogExp2(0x030712, 0.055);
 
-      const camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 120);
-      camera.position.set(0, 0.35, 11.5);
+      const camera = new THREE.PerspectiveCamera(aspect < 0.7 ? 58 : 52, aspect, 0.1, 120);
+      camera.position.set(0, 0.35, isCompact ? 13.0 : 11.5);
 
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: true,
-        powerPreference: "high-performance",
+        powerPreference: isCompact ? "default" : "high-performance",
       });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isCompact ? 1.5 : 2));
       renderer.setSize(width, height);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.25;
@@ -124,8 +127,8 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
       coreLight.position.set(0, 0, 2.2);
       scene.add(ambient, keyLight, rimLight, coreLight);
 
-      // Antigravity starfield & orbital vortex particles
-      const particleCount = 1350;
+      // Antigravity starfield & orbital vortex particles (scaled for mobile 60fps)
+      const particleCount = isCompact ? 700 : 1350;
       const positions = new Float32Array(particleCount * 3);
       const colors = new Float32Array(particleCount * 3);
       const cViolet = new THREE.Color(0x8b5cf6);
@@ -152,7 +155,7 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
       particleGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
       const spriteTex = createGlowSpriteTexture();
       const particleMat = new THREE.PointsMaterial({
-        size: 0.14,
+        size: isCompact ? 0.17 : 0.14,
         map: spriteTex,
         vertexColors: true,
         transparent: true,
@@ -303,8 +306,12 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
         if (!host || !renderer) return;
         const w = host.clientWidth || window.innerWidth;
         const h = host.clientHeight || window.innerHeight;
-        camera.aspect = w / h;
+        const nextAspect = w / Math.max(1, h);
+        camera.fov = nextAspect < 0.7 ? 58 : 52;
+        camera.aspect = nextAspect;
         camera.updateProjectionMatrix();
+        const nextScale = nextAspect < 1 ? Math.max(0.62, Math.min(0.95, nextAspect * 1.18)) : 1;
+        rigGroup.scale.setScalar(nextScale);
         renderer.setSize(w, h);
       };
       window.addEventListener("resize", handleResize);
@@ -317,13 +324,13 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
       // Stage 1 (0s - 1.1s): Deep-space swoop + monolith awakening
       tl.fromTo(
         rigGroup.scale,
-        { x: 0.45, y: 0.45, z: 0.45 },
-        { x: 1, y: 1, z: 1, duration: 1.05, ease: "power3.out" },
+        { x: 0.42 * targetRigScale, y: 0.42 * targetRigScale, z: 0.42 * targetRigScale },
+        { x: targetRigScale, y: targetRigScale, z: targetRigScale, duration: 1.05, ease: "power3.out" },
         0
       );
       tl.to(
         camera.position,
-        { x: 0, y: 0.08, z: 5.7, duration: 1.15, ease: "power3.out" },
+        { x: 0, y: 0.08, z: aspect < 1 ? 6.4 : 5.7, duration: 1.15, ease: "power3.out" },
         0
       );
       tl.to(
@@ -444,7 +451,7 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
         innerRing.rotation.x = elapsed * 0.65;
 
         rigGroup.position.y = Math.sin(elapsed * 1.6) * 0.09 - pointer.y * 0.18;
-        rigGroup.position.x = pointer.x * 0.22;
+        rigGroup.position.x = Math.cos(elapsed * 0.9) * (isCompact ? 0.07 : 0.02) + pointer.x * 0.22;
 
         shardMeshes.forEach((mesh, idx) => {
           mesh.position.y += Math.sin(elapsed * 2.1 + idx * 1.4) * 0.0018;
@@ -488,7 +495,7 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
       role="dialog"
       aria-modal="true"
       aria-label="Cliper 3D Studio Opening"
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-slate-950 text-white"
+      className="fixed inset-0 z-50 flex h-[100dvh] touch-none flex-col items-center justify-center overflow-hidden bg-slate-950 text-white"
     >
       {/* Radial aurora ambient glow behind the WebGL stage */}
       <div
@@ -528,18 +535,18 @@ export function CliperIntroSplash({ open, onComplete }: CliperIntroSplashProps) 
 
         <p
           ref={subtitleRef}
-          className="mt-4 text-xs font-semibold uppercase tracking-[0.28em] text-slate-300 sm:text-sm"
+          className="mt-4 max-w-[90vw] text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-300 sm:text-sm sm:tracking-[0.28em]"
         >
           4K Studio Precision • Zero Watermarks
         </p>
       </div>
 
-      {/* Skip control (44px+ accessible hit target) */}
+      {/* Skip control (safe-area aware + 44px+ mobile hit target) */}
       <button
         type="button"
         onClick={triggerExit}
         aria-label="Skip 3D intro"
-        className="absolute right-5 top-5 z-20 inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/15 bg-slate-900/75 px-4 text-xs font-semibold text-slate-200 shadow-lg backdrop-blur-md transition hover:border-violet-400/50 hover:bg-slate-800/90 hover:text-white"
+        className="absolute right-[max(1rem,env(safe-area-inset-right))] top-[max(1rem,env(safe-area-inset-top))] z-20 inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/15 bg-slate-900/75 px-4 text-xs font-semibold text-slate-200 shadow-lg backdrop-blur-md transition hover:border-violet-400/50 hover:bg-slate-800/90 hover:text-white active:scale-95"
       >
         <Play className="h-3.5 w-3.5 fill-current text-violet-400" />
         <span>Skip Intro</span>

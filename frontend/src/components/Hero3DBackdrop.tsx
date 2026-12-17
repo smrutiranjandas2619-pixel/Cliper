@@ -24,17 +24,18 @@ export function Hero3DBackdrop() {
     try {
       const width = host.clientWidth || 960;
       const height = host.clientHeight || 420;
+      const isMobile = width < 640;
 
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 60);
-      camera.position.set(0, 0, 8.5);
+      const camera = new THREE.PerspectiveCamera(isMobile ? 54 : 45, width / height, 0.1, 60);
+      camera.position.set(0, 0, isMobile ? 9.2 : 8.5);
 
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: true,
         powerPreference: "low-power",
       });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75));
       renderer.setSize(width, height);
       host.innerHTML = "";
       host.appendChild(renderer.domElement);
@@ -71,13 +72,13 @@ export function Hero3DBackdrop() {
 
       const leftCrystal = new THREE.Group();
       leftCrystal.add(new THREE.Mesh(crystalGeo, crystalMat), new THREE.LineSegments(crystalEdges, wireMat));
-      leftCrystal.position.set(-4.35, 0.55, -0.8);
-      leftCrystal.scale.setScalar(0.92);
+      leftCrystal.position.set(isMobile ? -1.65 : -4.35, isMobile ? 1.55 : 0.55, -0.8);
+      leftCrystal.scale.setScalar(isMobile ? 0.68 : 0.92);
 
       const rightCrystal = new THREE.Group();
       rightCrystal.add(new THREE.Mesh(crystalGeo, crystalMat), new THREE.LineSegments(crystalEdges, wireMat));
-      rightCrystal.position.set(4.45, -0.45, -1.1);
-      rightCrystal.scale.setScalar(1.08);
+      rightCrystal.position.set(isMobile ? 1.7 : 4.45, isMobile ? -1.45 : -0.45, -1.1);
+      rightCrystal.scale.setScalar(isMobile ? 0.74 : 1.08);
 
       const orbitGeo = new THREE.TorusGeometry(2.85, 0.012, 12, 96);
       const orbitMat = new THREE.MeshBasicMaterial({
@@ -89,12 +90,13 @@ export function Hero3DBackdrop() {
       orbitRing.rotation.x = Math.PI * 0.38;
       orbitRing.rotation.y = -Math.PI * 0.14;
       orbitRing.position.set(0, 0, -2.5);
+      orbitRing.scale.setScalar(isMobile ? 0.72 : 1);
 
       stageGroup.add(leftCrystal, rightCrystal, orbitRing);
       disposables.push(orbitGeo, orbitMat);
 
-      // Rising antigravity dust motes
-      const moteCount = 90;
+      // Rising antigravity dust motes (lighter count on mobile)
+      const moteCount = isMobile ? 48 : 90;
       const motePositions = new Float32Array(moteCount * 3);
       for (let i = 0; i < moteCount; i++) {
         motePositions[i * 3] = (Math.random() - 0.5) * 14;
@@ -122,12 +124,30 @@ export function Hero3DBackdrop() {
       };
       window.addEventListener("pointermove", handlePointer, { passive: true });
 
+      let currentIsMobile = isMobile;
+      let leftBaseY = isMobile ? 1.55 : 0.55;
+      let rightBaseY = isMobile ? -1.45 : -0.45;
+
       const handleResize = () => {
         if (!host || !renderer) return;
         const w = host.clientWidth || 960;
         const h = host.clientHeight || 420;
+        const mob = w < 640;
+        currentIsMobile = mob;
+        leftBaseY = mob ? 1.55 : 0.55;
+        rightBaseY = mob ? -1.45 : -0.45;
+
+        camera.fov = mob ? 54 : 45;
         camera.aspect = w / h;
+        camera.position.z = mob ? 9.2 : 8.5;
         camera.updateProjectionMatrix();
+
+        leftCrystal.position.x = mob ? -1.65 : -4.35;
+        leftCrystal.scale.setScalar(mob ? 0.68 : 0.92);
+        rightCrystal.position.x = mob ? 1.7 : 4.45;
+        rightCrystal.scale.setScalar(mob ? 0.74 : 1.08);
+        orbitRing.scale.setScalar(mob ? 0.72 : 1);
+
         renderer.setSize(w, h);
       };
       window.addEventListener("resize", handleResize);
@@ -147,16 +167,18 @@ export function Hero3DBackdrop() {
           pointer.x += (pointer.tx - pointer.x) * 0.05;
           pointer.y += (pointer.ty - pointer.y) * 0.05;
 
-          stageGroup.rotation.y = pointer.x * 0.09;
-          stageGroup.rotation.x = -pointer.y * 0.06;
+          const idleTiltY = currentIsMobile ? Math.sin(t * 0.5) * 0.08 : 0;
+          const idleTiltX = currentIsMobile ? Math.cos(t * 0.4) * 0.05 : 0;
+          stageGroup.rotation.y = pointer.x * 0.09 + idleTiltY;
+          stageGroup.rotation.x = -pointer.y * 0.06 + idleTiltX;
 
           leftCrystal.rotation.x = t * 0.28;
           leftCrystal.rotation.y = t * 0.36;
-          leftCrystal.position.y = 0.55 + Math.sin(t * 1.1) * 0.22;
+          leftCrystal.position.y = leftBaseY + Math.sin(t * 1.1) * 0.22;
 
           rightCrystal.rotation.x = -t * 0.22;
           rightCrystal.rotation.y = -t * 0.31;
-          rightCrystal.position.y = -0.45 + Math.cos(t * 0.95) * 0.24;
+          rightCrystal.position.y = rightBaseY + Math.cos(t * 0.95) * 0.24;
 
           orbitRing.rotation.z = t * 0.14;
           motes.rotation.y = t * 0.03;
