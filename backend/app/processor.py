@@ -212,6 +212,28 @@ def _probe_codecs_sync(input_path: Path) -> tuple[str | None, str | None]:
     return vcodec, acodec
 
 
+def _probe_duration_sync(input_path: Path) -> float | None:
+    """Return probed media duration in seconds, or None if unavailable."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(input_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return None
+    try:
+        val = float((proc.stdout or "").strip())
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
 def _build_format_selector(request: ClipRequest) -> str:
     """Build a yt-dlp format selector favoring stream-copy-ready codecs for speed."""
     lang = request.audio_language.strip().lower()
@@ -253,6 +275,7 @@ def _download_media_sync(
 ) -> dict[str, Any]:
     """Download either the full video (faster for large multi-clip splits) or a targeted range."""
     pad_start = 0.0
+    pad_end = 0.0
     last_emit = [0.0]
 
     def _hook(d: dict[str, Any]) -> None:
@@ -317,13 +340,14 @@ def _download_media_sync(
     }
 
     if use_range_download and start_s is not None and end_s is not None:
-        pad_start = max(0.0, start_s - 2.0)
+        pad_start = max(0.0, start_s - 4.0)
         pad_end = end_s + 2.0
         ydl_opts["download_ranges"] = download_range_func(None, [(pad_start, pad_end)])
-        ydl_opts["force_keyframes_at_cuts"] = True
+        # Stream-copy range cuts inside yt-dlp so 512 MB containers never re-encode twice or OOM
+        ydl_opts["force_keyframes_at_cuts"] = False
         ydl_opts["merge_output_format"] = "mkv"
         if LOW_MEMORY_MODE:
-            ydl_opts["external_downloader_args"] = {"ffmpeg_i": ["-threads", "2"]}
+            ydl_opts["external_downloader_args"] = {"ffmpeg_i": ["-threads", "1"]}
 
     if subtitle_lang:
         ydl_opts.update(
@@ -336,7 +360,7 @@ def _download_media_sync(
         )
 
     info = extract_info_with_fallback(canonical_url, ydl_opts, download=True, is_youtube=is_youtube)
-    return {"info": info, "pad_start": pad_start}
+    return {"info": info, "pad_start": pad_start, "pad_end": pad_end}
 
 
 def _aspect_crop_filter(aspect_ratio: str) -> str | None:
@@ -432,7 +456,7 @@ def _run_ffmpeg_trim_sync(
                 ]
             )
             if LOW_MEMORY_MODE:
-                cmd.extend(["-threads", "2"])
+                cmd.extend(["-threads", "1"])
             cmd.append(str(output_path))
         else:
             # Reuse video stream if no filters and already H.264; otherwise use hardware or ultrafast x264
@@ -443,7 +467,7 @@ def _run_ffmpeg_trim_sync(
             audio_flags = ["-c:a", "copy"] if acodec == "aac" else ["-c:a", "aac", "-b:a", "192k"]
             cmd.extend([*video_flags, *audio_flags, "-movflags", "+faststart"])
             if LOW_MEMORY_MODE:
-                cmd.extend(["-threads", "2"])
+                cmd.extend(["-threads", "1"])
             cmd.append(str(output_path))
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -625,10 +649,11 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
         return list(await asyncio.gather(*(_process_one(idx, seg) for idx, seg in indexed_segments)))
 
     try:
-        windows = _group_segments_into_windows(request.segments, gap_seconds=20.0, max_window_seconds=900.0)
+        max_win_s = 360.0 if LOW_MEMORY_MODE else 900.0
+        windows = _group_segments_into_windows(request.segments, gap_seconds=20.0, max_window_seconds=max_win_s)
         covered_seconds = sum(w_end - w_start for w_start, w_end, _ in windows)
         cached = _get_cached_source(cache_key)
-        use_full_download = cached is not None or len(windows) > 12 or covered_seconds > 3600
+        use_full_download = cached is not None or len(windows) > 24 or covered_seconds > 3600
 
         ordered_results: list[ClipFileResult | None] = [None] * total_segments
         ordered_files: list[tuple[Path, str] | None] = [None] * total_segments
@@ -766,6 +791,12 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
                     raise RuntimeError("Failed to download video stream for clipping.")
 
                 pad_start = float(dl_res["pad_start"])
+                pad_end = float(dl_res.get("pad_end") or 0.0)
+                if pad_start > 0 and pad_end > pad_start:
+                    probed_dur = await asyncio.to_thread(_probe_duration_sync, source_file)
+                    if probed_dur:
+                        extra_front = min(4.0, max(0.0, probed_dur - (pad_end - pad_start)))
+                        pad_start = max(0.0, pad_start - extra_front)
                 source_codecs = await asyncio.to_thread(_probe_codecs_sync, source_file)
 
                 sub_url = None
@@ -805,6 +836,7 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
                     ordered_files[idx] = file_pair
 
                 shutil.rmtree(win_dir, ignore_errors=True)
+                gc.collect()
 
         results = [r for r in ordered_results if r is not None]
         created_files = [f for f in ordered_files if f is not None]
