@@ -147,7 +147,11 @@ async def create_clip_job(
             detail="Please confirm that you own or have permission to clip this content.",
         )
 
-    if len(payload.segments) > settings.max_clips_per_batch:
+    if (
+        settings.max_clips_per_batch is not None
+        and settings.max_clips_per_batch > 0
+        and len(payload.segments) > settings.max_clips_per_batch
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Maximum {settings.max_clips_per_batch} clips per batch allowed.",

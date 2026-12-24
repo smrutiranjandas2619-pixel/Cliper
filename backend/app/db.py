@@ -398,7 +398,7 @@ def get_subscription_summary(user_id: str) -> dict[str, Any]:
             "expires_at": "2099-12-31T23:59:59+00:00",
             "days_remaining": 36500,
             "clips_used_today": clips_used_today,
-            "daily_clip_limit": max(fair_use["daily_clip_limit"], 9999),
+            "daily_clip_limit": max(fair_use["daily_clip_limit"], 1000000),
             "max_clip_duration_seconds": max(fair_use["max_clip_duration_seconds"], 3600),
         }
 

@@ -19,12 +19,13 @@ interface ClipSegmentListProps {
 }
 
 const DURATION_PRESETS = [15, 30, 45, 60, 90, 120];
+const DISPLAY_PAGE_SIZE = 150;
 
 export function ClipSegmentList({
   segments,
   activeId,
   videoDuration,
-  maxClips = 200,
+  maxClips = Number.POSITIVE_INFINITY,
   onSelect,
   onAdd,
   onRemove,
@@ -35,8 +36,17 @@ export function ClipSegmentList({
   onResetSingle,
 }: ClipSegmentListProps) {
   const [splitSeconds, setSplitSeconds] = useState<number>(30);
+  const [visibleCount, setVisibleCount] = useState<number>(DISPLAY_PAGE_SIZE);
   const selectedCount = segments.filter((s) => s.selected !== false).length;
-  const estimatedCount = Math.min(maxClips, Math.max(1, Math.ceil(videoDuration / Math.max(5, splitSeconds))));
+  const rawEstimated = Math.max(1, Math.ceil(videoDuration / Math.max(5, splitSeconds)));
+  const estimatedCount = Number.isFinite(maxClips) ? Math.min(maxClips, rawEstimated) : rawEstimated;
+  const activeIndex = segments.findIndex((s) => s.id === activeId);
+  const effectiveVisibleCount = Math.min(
+    segments.length,
+    Math.max(visibleCount, activeIndex >= 0 ? activeIndex + 1 : 0)
+  );
+  const displayedSegments = segments.slice(0, effectiveVisibleCount);
+  const remainingCount = segments.length - displayedSegments.length;
 
   return (
     <div className="space-y-4 border-t border-slate-200 pt-5 dark:border-slate-800">
@@ -142,7 +152,7 @@ export function ClipSegmentList({
           <button
             type="button"
             onClick={onAdd}
-            disabled={segments.length >= maxClips}
+            disabled={Number.isFinite(maxClips) && segments.length >= maxClips}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/10 px-3.5 text-xs font-bold text-violet-700 transition hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-violet-300"
           >
             <Plus className="h-4 w-4" />
@@ -154,7 +164,7 @@ export function ClipSegmentList({
       {/* Scrollable Clips Grid */}
       <div className="max-h-96 overflow-y-auto pr-1">
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {segments.map((seg) => {
+          {displayedSegments.map((seg) => {
             const isActive = seg.id === activeId;
             const isSelected = seg.selected !== false;
             const dur = Math.max(0, seg.end_seconds - seg.start_seconds);
@@ -209,6 +219,30 @@ export function ClipSegmentList({
             );
           })}
         </div>
+
+        {remainingCount > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/70">
+            <span className="text-slate-600 dark:text-slate-400">
+              Showing {displayedSegments.length} of {segments.length} clips (all {selectedCount} selected will still export)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount(effectiveVisibleCount + DISPLAY_PAGE_SIZE)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                Show +{Math.min(DISPLAY_PAGE_SIZE, remainingCount)} more
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(segments.length)}
+                className="rounded-lg border border-violet-500/40 bg-violet-500/10 px-2.5 py-1 font-semibold text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+              >
+                Show all ({segments.length})
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

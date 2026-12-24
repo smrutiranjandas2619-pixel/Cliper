@@ -303,7 +303,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
   };
 
   const handleAddSegment = () => {
-    if (!videoInfo || segments.length >= 200) return;
+    if (!videoInfo) return;
     const last = segments[segments.length - 1];
     const nextStart = last && last.end_seconds + 15 <= videoInfo.duration ? last.end_seconds : 0;
     const nextEnd = Math.min(videoInfo.duration, nextStart + 30);
@@ -318,7 +318,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
     const generated: ClipSegment[] = [];
     let cursor = 0;
     let idx = 1;
-    while (cursor < videoInfo.duration && generated.length < 200) {
+    while (cursor < videoInfo.duration) {
       const end = Math.min(videoInfo.duration, cursor + step);
       if (end > cursor) {
         generated.push(makeSegment(idx, cursor, end));

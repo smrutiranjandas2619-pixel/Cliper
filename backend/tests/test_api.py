@@ -20,6 +20,7 @@ from app.youtube import _parse_audio_tracks, _parse_qualities, extract_youtube_i
 def isolated_db(tmp_path, monkeypatch):
     db_file = tmp_path / "test_cliper.db"
     monkeypatch.setattr(settings, "db_path", db_file)
+    monkeypatch.setattr(settings, "database_url", None)
     init_db()
     yield
 
@@ -937,6 +938,55 @@ def test_postgres_adapter_and_atomic_daily_usage(monkeypatch):
     assert executed[0] == ("SELECT COUNT(*) AS count FROM users WHERE id = %s", ("u1",))
     row = adapter.fetchone()
     assert row is not None and row[0] == 5 and row["count"] == 5
+
+
+def test_unlimited_batch_clips_over_200():
+    with TestClient(app) as client:
+        owner_signup = client.post(
+            "/api/auth/signup",
+            json={
+                "email": "smrutiranjandas2619@gmail.com",
+                "password": "owner-password-123",
+                "name": "Owner",
+            },
+        )
+        assert owner_signup.status_code == 200
+        owner_token = owner_signup.json()["access_token"]
+
+        mock_info = VideoInfoResponse(
+            video_id="longvid001",
+            title="Long Stream",
+            uploader="Owner",
+            duration=25728,
+            thumbnail="https://i.ytimg.com/vi/longvid001/hqdefault.jpg",
+            webpage_url="https://www.youtube.com/watch?v=longvid001",
+            is_live=False,
+            audio_tracks=[AudioTrackOption(id="en", label="English (Original)", language="en", is_original=True)],
+            qualities=[QualityOption(label="720p", height=720)],
+            formats=["mp4", "webm", "mp3"],
+            subtitles=[],
+        )
+        segments = [
+            {"label": f"Clip {i + 1}", "start_seconds": i * 30, "end_seconds": (i + 1) * 30}
+            for i in range(250)
+        ]
+
+        from app.queue_manager import queue_manager
+
+        with patch("app.main.fetch_video_info", new=AsyncMock(return_value=mock_info)), patch.object(
+            queue_manager, "_processor_fn", new=AsyncMock()
+        ):
+            clip_res = client.post(
+                "/api/clip",
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={
+                    "url": "https://youtu.be/longvid001",
+                    "segments": segments,
+                    "confirmed_rights": True,
+                },
+            )
+            assert clip_res.status_code == 202
+
 
 
 

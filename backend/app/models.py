@@ -58,7 +58,7 @@ class ClipSegment(BaseModel):
 
 class ClipRequest(BaseModel):
     url: str = Field(..., min_length=5, max_length=2000)
-    segments: list[ClipSegment] = Field(..., min_length=1, max_length=200)
+    segments: list[ClipSegment] = Field(..., min_length=1)
     audio_language: str = Field(default="original")
     quality: str = Field(default="1080p")
     format: Literal["mp4", "webm", "mp3"] = Field(default="mp4")

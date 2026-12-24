@@ -10,8 +10,14 @@ node_modules
 .planning
 .gsd
 .env
+.env.local
+.env.*.local
+.neon
 *.log
 .git
+neon.ts
+package.json
+package-lock.json
 GEMINI.md
 start-windows.bat
 start-windows.ps1
