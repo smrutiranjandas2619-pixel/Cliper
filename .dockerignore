@@ -5,6 +5,14 @@ backend/tmp_clips
 backend/*.db
 frontend/node_modules
 frontend/dist
+node_modules
+.pytest_cache
+.planning
+.gsd
 .env
 *.log
 .git
+GEMINI.md
+start-windows.bat
+start-windows.ps1
+README.md
