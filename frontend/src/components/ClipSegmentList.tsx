@@ -14,6 +14,7 @@ interface ClipSegmentListProps {
   onRename: (id: string, label: string) => void;
   onToggleSelected: (id: string) => void;
   onSelectAll: (selected: boolean) => void;
+  onSelectFirstN?: (count: number) => void;
   onSplitByDuration: (seconds: number) => void;
   onResetSingle: () => void;
 }
@@ -32,6 +33,7 @@ export function ClipSegmentList({
   onRename,
   onToggleSelected,
   onSelectAll,
+  onSelectFirstN,
   onSplitByDuration,
   onResetSingle,
 }: ClipSegmentListProps) {
@@ -146,6 +148,15 @@ export function ClipSegmentList({
                 <Square className="h-3.5 w-3.5" />
                 None
               </button>
+              {segments.length > 20 && onSelectFirstN && (
+                <button
+                  type="button"
+                  onClick={() => onSelectFirstN(20)}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                >
+                  First 20
+                </button>
+              )}
             </>
           )}
 

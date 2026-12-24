@@ -203,18 +203,37 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
         } else if (err instanceof ApiError && err.status === 404) {
           cancelled = true;
           window.clearInterval(timer);
-          setActiveJob(null);
-          setErrorMsg(
-            "Clip job was lost because the server restarted during processing. Please try again with a shorter clip or 720p/480p."
+          const restartMsg =
+            "Clip job stopped because the server restarted (free-tier 512 MB memory limit exceeded). Export fewer clips at once (e.g. 10–25 clips), use 360p/480p, or keep Original aspect ratio.";
+          setErrorMsg(restartMsg);
+          setActiveJob((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: "failed",
+                  progress: 100,
+                  error: restartMsg,
+                  message: restartMsg,
+                }
+              : null
           );
         } else if (err instanceof ApiError && err.status >= 500) {
           consecutive5xx += 1;
           if (consecutive5xx >= 4) {
             cancelled = true;
             window.clearInterval(timer);
-            setActiveJob(null);
-            setErrorMsg(
-              `Server connection interrupted (${err.status}). Large or high-resolution clips can exceed free-tier 512 MB memory—try 720p/480p or a shorter range.`
+            const interruptMsg = `Server connection interrupted (${err.status}). Large or re-encoded multi-clip exports can exceed free-tier 512 MB memory—try 10–25 clips at a time, 360p/480p, or Original aspect ratio.`;
+            setErrorMsg(interruptMsg);
+            setActiveJob((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status: "failed",
+                    progress: 100,
+                    error: interruptMsg,
+                    message: interruptMsg,
+                  }
+                : null
             );
           }
         } else {
@@ -248,6 +267,15 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
   const selectedSegments = useMemo(
     () => segments.filter((s) => s.selected !== false),
     [segments]
+  );
+
+  const selectedDurationSeconds = useMemo(
+    () =>
+      selectedSegments.reduce(
+        (acc, seg) => acc + Math.max(0, seg.end_seconds - seg.start_seconds),
+        0
+      ),
+    [selectedSegments]
   );
 
   const handleFetchVideo = async (e: React.FormEvent) => {
@@ -352,6 +380,10 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
 
   const handleSelectAll = (selected: boolean) => {
     setSegments((prev) => prev.map((s) => ({ ...s, selected })));
+  };
+
+  const handleSelectFirstN = (count: number) => {
+    setSegments((prev) => prev.map((s, index) => ({ ...s, selected: index < count })));
   };
 
   const handleRemoveSegment = (id: string) => {
@@ -607,6 +639,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
               onRename={handleRenameSegment}
               onToggleSelected={handleToggleSelected}
               onSelectAll={handleSelectAll}
+              onSelectFirstN={handleSelectFirstN}
               onSplitByDuration={handleSplitByDuration}
               onResetSingle={handleResetSingle}
             />
@@ -637,6 +670,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
             confirmedRights={confirmedRights}
             setConfirmedRights={setConfirmedRights}
             clipCount={selectedSegments.length}
+            selectedDurationSeconds={selectedDurationSeconds}
             submitting={submitting}
             onSubmit={handleCreateClipClick}
           />

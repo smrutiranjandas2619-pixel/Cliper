@@ -256,20 +256,47 @@ def _download_media_sync(
     last_emit = [0.0]
 
     def _hook(d: dict[str, Any]) -> None:
-        if not on_progress or d.get("status") != "downloading":
+        if d.get("status") != "downloading":
+            return
+        total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+        downloaded = d.get("downloaded_bytes") or 0
+
+        if total > 0:
+            try:
+                free_bytes = shutil.disk_usage(settings.temp_dir).free
+            except OSError:
+                free_bytes = 0
+            # Abort early before hitting free-tier 512 MB RAM OOM or exhausting temp storage
+            if LOW_MEMORY_MODE and (total > 1_800_000_000 or (free_bytes and total > max(0, free_bytes - 300_000_000))):
+                tot_gb = total / (1024 * 1024 * 1024)
+                err = RuntimeError(
+                    f"Source download is {tot_gb:.1f} GB, which exceeds this server's 512 MB free-tier memory/temp limit. "
+                    "Export fewer clips at once (up to ~30 min total), or switch to 360p / 480p / MP3."
+                )
+                setattr(err, "_abort_retry", True)
+                raise err
+
+        if not on_progress:
             return
         now = time.monotonic()
         if now - last_emit[0] < 0.8:
             return
-        total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-        downloaded = d.get("downloaded_bytes") or 0
         speed = d.get("speed") or 0
+        frag_idx = d.get("fragment_index") or 0
+        frag_cnt = d.get("fragment_count") or 0
         if total > 0:
             ratio = min(1.0, max(0.0, downloaded / total))
             dl_mb = downloaded / (1024 * 1024)
             tot_mb = total / (1024 * 1024)
             spd_mb = speed / (1024 * 1024) if speed else 0.0
             msg = f"Downloading video: {ratio * 100:.0f}% ({dl_mb:.0f} / {tot_mb:.0f} MB at {spd_mb:.1f} MB/s)..."
+            last_emit[0] = now
+            on_progress(ratio, msg)
+        elif frag_cnt > 0:
+            ratio = min(1.0, max(0.0, frag_idx / frag_cnt))
+            dl_mb = downloaded / (1024 * 1024)
+            spd_mb = speed / (1024 * 1024) if speed else 0.0
+            msg = f"Downloading fragments: {frag_idx}/{frag_cnt} ({dl_mb:.0f} MB at {spd_mb:.1f} MB/s)..."
             last_emit[0] = now
             on_progress(ratio, msg)
 
@@ -279,7 +306,7 @@ def _download_media_sync(
         "noplaylist": True,
         "format": format_selector,
         "outtmpl": out_template,
-        "concurrent_fragment_downloads": 5 if LOW_MEMORY_MODE else 10,
+        "concurrent_fragment_downloads": 2 if LOW_MEMORY_MODE else 10,
         "buffersize": 65536,
         "merge_output_format": "mp4",
         "progress_hooks": [_hook],

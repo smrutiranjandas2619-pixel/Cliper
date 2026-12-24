@@ -35,6 +35,7 @@ interface OptionsPanelProps {
   confirmedRights: boolean;
   setConfirmedRights: (val: boolean) => void;
   clipCount: number;
+  selectedDurationSeconds?: number;
   submitting: boolean;
   onSubmit: () => void;
 }
@@ -71,6 +72,7 @@ export function OptionsPanel({
   confirmedRights,
   setConfirmedRights,
   clipCount,
+  selectedDurationSeconds = 0,
   submitting,
   onSubmit,
 }: OptionsPanelProps) {
@@ -379,6 +381,18 @@ export function OptionsPanel({
             </span>
           )}
         </div>
+
+        {(clipCount > 35 || selectedDurationSeconds > 2400) && (
+          <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+            <strong>Large batch warning:</strong> You selected {clipCount} clips (
+            {Math.round(selectedDurationSeconds / 60)} min total
+            {!isAudioOnly && (aspectRatio !== "original" || overlayText.trim())
+              ? ` + ${aspectRatio} re-encoding`
+              : ""}
+            ). Exporting more than ~30 min at once can exceed the server&apos;s 512 MB free-tier memory. For best reliability, click{" "}
+            <strong>First 20</strong> above or export 10–25 clips per batch.
+          </div>
+        )}
 
         <button
           type="button"

@@ -661,6 +661,8 @@ def extract_info_with_fallback(
             with YoutubeDL(attempt_opts) as ydl:
                 return ydl.extract_info(canonical_url, download=download)
         except Exception as exc:
+            if getattr(exc, "_abort_retry", False):
+                raise
             collected_logs.extend(attempt_logger.messages)
             combined_msg = (str(exc) + "\n" + "\n".join(attempt_logger.messages)).lower()
             logger.warning(
