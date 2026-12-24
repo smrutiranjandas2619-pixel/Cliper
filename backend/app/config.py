@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
     temp_dir: Path = Path(__file__).resolve().parent.parent / "tmp_clips"
     db_path: Path = Path(__file__).resolve().parent.parent / "cliper.db"
+    database_url: str | None = None
     file_ttl_minutes: int = 60
     cleanup_interval_seconds: int = 120
 

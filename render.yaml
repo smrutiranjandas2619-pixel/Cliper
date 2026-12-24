@@ -15,6 +15,8 @@ services:
     envVars:
       - key: DB_PATH
         value: /tmp/cliper.db
+      - key: DATABASE_URL
+        sync: false
       - key: TEMP_DIR
         value: /tmp/tmp_clips
       - key: FILE_TTL_MINUTES

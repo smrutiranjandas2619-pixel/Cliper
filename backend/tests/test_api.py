@@ -905,4 +905,39 @@ def test_complimentary_owner_email_gets_free_access():
         assert other_signup.json()["subscription"]["has_active_plan"] is False
 
 
+def test_postgres_adapter_and_atomic_daily_usage(monkeypatch):
+    from app import db as db_mod
+
+    # 1. SQLite WAL mode & atomic daily usage accumulation
+    with db_mod.get_conn() as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    assert str(mode).lower() == "wal"
+
+    assert db_mod.increment_daily_usage("usr_atomic", 3) == 3
+    assert db_mod.increment_daily_usage("usr_atomic", 4) == 7
+
+    # 2. PostgreSQL URL normalization & ? -> %s adapter translation
+    monkeypatch.setattr(settings, "database_url", "postgres://user:pass@host.example.com/cliper?sslmode=require")
+    assert db_mod._normalized_database_url() == "postgresql://user:pass@host.example.com/cliper?sslmode=require"
+
+    executed = []
+
+    class FakeRawCur:
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+
+        def fetchone(self):
+            return {"count": 5}
+
+        def fetchall(self):
+            return [{"id": "u1"}]
+
+    adapter = db_mod._PgCursorAdapter(FakeRawCur())
+    adapter.execute("SELECT COUNT(*) AS count FROM users WHERE id = ?", ("u1",))
+    assert executed[0] == ("SELECT COUNT(*) AS count FROM users WHERE id = %s", ("u1",))
+    row = adapter.fetchone()
+    assert row is not None and row[0] == 5 and row["count"] == 5
+
+
+
 

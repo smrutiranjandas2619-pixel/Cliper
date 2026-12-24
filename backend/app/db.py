@@ -9,6 +9,15 @@ from typing import Any, Iterator
 
 from app.config import settings
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    DB_INTEGRITY_ERRORS: tuple[type[BaseException], ...] = (sqlite3.IntegrityError, psycopg.IntegrityError)
+except Exception:  # pragma: no cover - optional dependency fallback
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
+    DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
 DEFAULT_PLANS = [
     ("1-day", "1 Day", 1, 49.0, 0.99, "Low-Risk Pass", 1),
     ("weekly", "Weekly", 7, 99.0, 1.49, "", 2),
@@ -32,10 +41,91 @@ def verify_password(password: str, stored: str | None) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+class _PgRow(dict):
+    """Dict row supporting both row['col'] and row[0] indexing like sqlite3.Row."""
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+class _PgCursorAdapter:
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] | None = None) -> "_PgCursorAdapter":
+        pg_sql = sql.replace("?", "%s")
+        if params is None:
+            self._cur.execute(pg_sql)
+        else:
+            self._cur.execute(pg_sql, params)
+        return self
+
+    def executescript(self, script: str) -> None:
+        for stmt in script.split(";"):
+            cleaned = stmt.strip()
+            if cleaned:
+                self._cur.execute(cleaned)
+
+    def fetchone(self) -> _PgRow | None:
+        row = self._cur.fetchone()
+        return _PgRow(row) if row is not None else None
+
+    def fetchall(self) -> list[_PgRow]:
+        return [_PgRow(r) for r in self._cur.fetchall()]
+
+
+class _PgConnAdapter:
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+
+    def cursor(self) -> _PgCursorAdapter:
+        return _PgCursorAdapter(self._conn.cursor())
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] | None = None) -> _PgCursorAdapter:
+        cur = self.cursor()
+        return cur.execute(sql, params)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _normalized_database_url() -> str | None:
+    raw = (settings.database_url or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("postgres://"):
+        return "postgresql://" + raw[len("postgres://") :]
+    return raw
+
+
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(str(settings.db_path), check_same_thread=False)
+def get_conn() -> Iterator[Any]:
+    pg_url = _normalized_database_url()
+    if pg_url:
+        if psycopg is None or dict_row is None:
+            raise RuntimeError("DATABASE_URL is configured but psycopg is not installed.")
+        conn = _PgConnAdapter(psycopg.connect(pg_url, row_factory=dict_row))
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
+    conn = sqlite3.connect(str(settings.db_path), timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
     try:
         yield conn
         conn.commit()
@@ -44,10 +134,8 @@ def get_conn() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
-    with get_conn() as conn:
-        cur = conn.cursor()
-        cur.executescript(
-            """
+    pg_url = _normalized_database_url()
+    schema_sql = """
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 email TEXT UNIQUE NOT NULL,
@@ -129,12 +217,19 @@ def init_db() -> None:
                 downloaded_count INTEGER NOT NULL DEFAULT 0
             );
             """
-        )
+    with get_conn() as conn:
+        cur = conn.cursor()
+        if not pg_url:
+            conn.execute("PRAGMA journal_mode=WAL")
+        cur.executescript(schema_sql)
 
-        # Idempotent migration for existing databases created before token_version
-        user_cols = {row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()}
-        if "token_version" not in user_cols:
-            cur.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+        if pg_url:
+            cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
+        else:
+            # Idempotent migration for existing databases created before token_version
+            user_cols = {row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()}
+            if "token_version" not in user_cols:
+                cur.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
 
         # Seed default paid plans if empty
         existing_plans = cur.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
@@ -150,11 +245,11 @@ def init_db() -> None:
 
         # Seed fair-use settings
         cur.execute(
-            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
             ("daily_clip_limit", str(settings.default_daily_clip_limit)),
         )
         cur.execute(
-            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
             ("max_clip_duration_seconds", str(settings.default_max_clip_duration_seconds)),
         )
 
@@ -191,11 +286,11 @@ def get_fair_use_settings() -> dict[str, int]:
 def update_fair_use_settings(daily_clip_limit: int, max_clip_duration_seconds: int) -> dict[str, int]:
     with get_conn() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             ("daily_clip_limit", str(daily_clip_limit)),
         )
         conn.execute(
-            "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             ("max_clip_duration_seconds", str(max_clip_duration_seconds)),
         )
     return {
@@ -395,17 +490,20 @@ def activate_or_extend_subscription(
 def increment_daily_usage(user_id: str, clip_count: int) -> int:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO daily_usage (user_id, usage_date, clips_count)
+            VALUES (?, ?, ?)
+            ON CONFLICT (user_id, usage_date) DO UPDATE
+            SET clips_count = daily_usage.clips_count + EXCLUDED.clips_count
+            """,
+            (user_id, today, clip_count),
+        )
         row = conn.execute(
             "SELECT clips_count FROM daily_usage WHERE user_id = ? AND usage_date = ?",
             (user_id, today),
         ).fetchone()
-        current = int(row["clips_count"]) if row else 0
-        new_total = current + clip_count
-        conn.execute(
-            "INSERT OR REPLACE INTO daily_usage (user_id, usage_date, clips_count) VALUES (?, ?, ?)",
-            (user_id, today, new_total),
-        )
-    return new_total
+    return int(row["clips_count"]) if row else clip_count
 
 
 def upsert_clip_history(
@@ -427,12 +525,24 @@ def upsert_clip_history(
         dl_count = int(existing["downloaded_count"]) if existing else 0
         conn.execute(
             """
-            INSERT OR REPLACE INTO clip_history (
+            INSERT INTO clip_history (
                 job_id, user_id, video_title, video_id, thumbnail, format,
                 quality, aspect_ratio, created_at, expires_at, results_json,
                 zip_download_url, downloaded_count
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (job_id) DO UPDATE SET
+                video_title = EXCLUDED.video_title,
+                video_id = EXCLUDED.video_id,
+                thumbnail = EXCLUDED.thumbnail,
+                format = EXCLUDED.format,
+                quality = EXCLUDED.quality,
+                aspect_ratio = EXCLUDED.aspect_ratio,
+                created_at = EXCLUDED.created_at,
+                expires_at = EXCLUDED.expires_at,
+                results_json = EXCLUDED.results_json,
+                zip_download_url = EXCLUDED.zip_download_url,
+                downloaded_count = EXCLUDED.downloaded_count
             """,
             (
                 job_id,

@@ -1,5 +1,4 @@
 import secrets
-import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -12,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.db import (
+    DB_INTEGRITY_ERRORS,
     get_conn,
     get_subscription_summary,
     get_user_by_email,
@@ -201,7 +201,7 @@ async def signup(payload: SignupRequest, request: Request, response: Response):
                 """,
                 (user_id, email, payload.name.strip() or email.split("@")[0], hash_password(payload.password), now),
             )
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=409, detail="An account with this email already exists. Please log in.")
     user = get_user_by_id(user_id)
     assert user is not None
@@ -320,7 +320,7 @@ async def google_login(payload: GoogleAuthRequest, request: Request, response: R
                     (user_id, email, name, sub_id, now),
                 )
             user = get_user_by_id(user_id)
-        except sqlite3.IntegrityError:
+        except DB_INTEGRITY_ERRORS:
             existing = get_user_by_email(email)
             if not existing:
                 raise HTTPException(
