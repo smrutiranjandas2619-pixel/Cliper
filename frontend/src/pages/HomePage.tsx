@@ -154,19 +154,24 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
     [clearAuthSession, openAuthModal, openPaywall]
   );
 
-  // Poll job status while processing
+  // Poll job status while processing (keyed on job_id and status to prevent interval churn)
+  const activeJobId = activeJob?.job_id ?? null;
+  const activeJobStatus = activeJob?.status ?? null;
   useEffect(() => {
-    if (!activeJob) return;
-    if (activeJob.status === "completed" || activeJob.status === "failed") {
+    if (!activeJobId) return;
+    if (activeJobStatus === "completed" || activeJobStatus === "failed") {
       return;
     }
 
     let cancelled = false;
+    let consecutive5xx = 0;
     const timer = window.setInterval(async () => {
       if (cancelled) return;
       try {
-        const updated = await fetchJobStatus(activeJob.job_id);
+        const updated = await fetchJobStatus(activeJobId);
         if (cancelled) return;
+        consecutive5xx = 0;
+        setErrorMsg(null);
         setActiveJob(updated);
         if (updated.status === "completed" && videoInfo) {
           addHistoryEntry({
@@ -195,6 +200,23 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
           cancelled = true;
           window.clearInterval(timer);
           await handlePaymentRequired();
+        } else if (err instanceof ApiError && err.status === 404) {
+          cancelled = true;
+          window.clearInterval(timer);
+          setActiveJob(null);
+          setErrorMsg(
+            "Clip job was lost because the server restarted during processing. Please try again with a shorter clip or 720p/480p."
+          );
+        } else if (err instanceof ApiError && err.status >= 500) {
+          consecutive5xx += 1;
+          if (consecutive5xx >= 4) {
+            cancelled = true;
+            window.clearInterval(timer);
+            setActiveJob(null);
+            setErrorMsg(
+              `Server connection interrupted (${err.status}). Large or high-resolution clips can exceed free-tier 512 MB memory—try 720p/480p or a shorter range.`
+            );
+          }
         } else {
           setErrorMsg(err instanceof Error ? err.message : "Failed to check clip progress.");
         }
@@ -206,7 +228,8 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
       window.clearInterval(timer);
     };
   }, [
-    activeJob,
+    activeJobId,
+    activeJobStatus,
     videoInfo,
     format,
     quality,

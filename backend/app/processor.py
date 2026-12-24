@@ -1,8 +1,10 @@
 import asyncio
+import gc
 import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 import zipfile
@@ -36,7 +38,23 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 ]
 
-MAX_PARALLEL_FFMPEG = max(2, min(4, os.cpu_count() or 2))
+def _detect_low_memory_container() -> bool:
+    """Detect constrained container RAM (<= 1.2 GB, e.g. Render 512 MB free tier)."""
+    for cg_path in (
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ):
+        try:
+            raw = Path(cg_path).read_text(encoding="utf-8").strip()
+            if raw.isdigit() and int(raw) <= 1_288_490_188:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+LOW_MEMORY_MODE = _detect_low_memory_container()
+MAX_PARALLEL_FFMPEG = 1 if LOW_MEMORY_MODE else max(2, min(4, os.cpu_count() or 2))
 
 
 def _slugify(value: str) -> str:
@@ -258,7 +276,8 @@ def _download_media_sync(
         "noplaylist": True,
         "format": format_selector,
         "outtmpl": out_template,
-        "concurrent_fragment_downloads": 8,
+        "concurrent_fragment_downloads": 2 if LOW_MEMORY_MODE else 8,
+        "buffersize": 65536,
         "merge_output_format": "mp4",
         "progress_hooks": [_hook],
     }
@@ -269,6 +288,8 @@ def _download_media_sync(
         ydl_opts["download_ranges"] = download_range_func(None, [(pad_start, pad_end)])
         ydl_opts["force_keyframes_at_cuts"] = True
         ydl_opts["merge_output_format"] = "mkv"
+        if LOW_MEMORY_MODE:
+            ydl_opts["external_downloader_args"] = {"ffmpeg_i": ["-threads", "2"]}
 
     if subtitle_lang:
         ydl_opts.update(
@@ -374,9 +395,11 @@ def _run_ffmpeg_trim_sync(
                     "-cpu-used",
                     "6",
                     *(["-c:a", "copy"] if acodec in {"opus", "vorbis"} else ["-c:a", "libopus", "-b:a", "128k"]),
-                    str(output_path),
                 ]
             )
+            if LOW_MEMORY_MODE:
+                cmd.extend(["-threads", "2"])
+            cmd.append(str(output_path))
         else:
             # Reuse video stream if no filters and already H.264; otherwise use hardware or ultrafast x264
             if not vf_parts and vcodec == "h264":
@@ -384,7 +407,10 @@ def _run_ffmpeg_trim_sync(
             else:
                 video_flags = _detect_fast_h264_encoder()
             audio_flags = ["-c:a", "copy"] if acodec == "aac" else ["-c:a", "aac", "-b:a", "192k"]
-            cmd.extend([*video_flags, *audio_flags, "-movflags", "+faststart", str(output_path)])
+            cmd.extend([*video_flags, *audio_flags, "-movflags", "+faststart"])
+            if LOW_MEMORY_MODE:
+                cmd.extend(["-threads", "2"])
+            cmd.append(str(output_path))
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
@@ -681,3 +707,6 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
         job.error = str(exc)
         job.message = str(exc)
         await queue_manager.save_job(job)
+    finally:
+        shutil.rmtree(job_dir / "shared", ignore_errors=True)
+        gc.collect()
