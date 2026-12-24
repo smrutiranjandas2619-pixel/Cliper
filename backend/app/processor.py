@@ -260,18 +260,22 @@ def _download_media_sync(
             return
         total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
         downloaded = d.get("downloaded_bytes") or 0
+        effective_bytes = max(total, downloaded)
 
-        if total > 0:
+        if effective_bytes > 0:
             try:
                 free_bytes = shutil.disk_usage(settings.temp_dir).free
             except OSError:
                 free_bytes = 0
-            # Abort early before hitting free-tier 512 MB RAM OOM or exhausting temp storage
-            if LOW_MEMORY_MODE and (total > 1_800_000_000 or (free_bytes and total > max(0, free_bytes - 300_000_000))):
-                tot_gb = total / (1024 * 1024 * 1024)
+            # Abort early before hitting free-tier 512 MB RAM OOM or exhausting temp storage (works even for HLS without total_bytes)
+            if LOW_MEMORY_MODE and (
+                effective_bytes > 1_800_000_000
+                or (free_bytes and effective_bytes > max(0, free_bytes - 300_000_000))
+            ):
+                tot_gb = effective_bytes / (1024 * 1024 * 1024)
                 err = RuntimeError(
-                    f"Source download is {tot_gb:.1f} GB, which exceeds this server's 512 MB free-tier memory/temp limit. "
-                    "Export fewer clips at once (up to ~30 min total), or switch to 360p / 480p / MP3."
+                    f"Source download reached {tot_gb:.1f} GB, which exceeds this server's 512 MB free-tier memory/temp limit. "
+                    "Click 'First 20' (or export <= 45 min total), or switch to 360p / 480p / MP3."
                 )
                 setattr(err, "_abort_retry", True)
                 raise err
@@ -471,12 +475,17 @@ def _create_zip_bundle_sync(zip_path: Path, clip_paths: list[tuple[Path, str]]) 
 def _group_segments_into_windows(
     segments: list[Any],
     gap_seconds: float = 20.0,
+    max_window_seconds: float = 900.0,
 ) -> list[tuple[float, float, list[tuple[int, Any]]]]:
-    """Merge nearby segments into compact download windows so sparse cuts skip full downloads."""
+    """Merge nearby segments into bounded download windows so sparse/batch cuts avoid giant temp files."""
     indexed = sorted(enumerate(segments), key=lambda item: (item[1].start_seconds, item[1].end_seconds))
     windows: list[tuple[float, float, list[tuple[int, Any]]]] = []
     for idx, seg in indexed:
-        if not windows or seg.start_seconds > windows[-1][1] + gap_seconds:
+        if (
+            not windows
+            or seg.start_seconds > windows[-1][1] + gap_seconds
+            or (max(windows[-1][1], seg.end_seconds) - windows[-1][0]) > max_window_seconds
+        ):
             windows.append((seg.start_seconds, seg.end_seconds, [(idx, seg)]))
         else:
             win_start, win_end, items = windows[-1]
@@ -616,10 +625,10 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
         return list(await asyncio.gather(*(_process_one(idx, seg) for idx, seg in indexed_segments)))
 
     try:
-        windows = _group_segments_into_windows(request.segments, gap_seconds=20.0)
+        windows = _group_segments_into_windows(request.segments, gap_seconds=20.0, max_window_seconds=900.0)
         covered_seconds = sum(w_end - w_start for w_start, w_end, _ in windows)
         cached = _get_cached_source(cache_key)
-        use_full_download = cached is not None or len(windows) > 12 or covered_seconds > 1800
+        use_full_download = cached is not None or len(windows) > 12 or covered_seconds > 3600
 
         ordered_results: list[ClipFileResult | None] = [None] * total_segments
         ordered_files: list[tuple[Path, str] | None] = [None] * total_segments
