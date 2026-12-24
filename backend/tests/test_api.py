@@ -988,6 +988,32 @@ def test_unlimited_batch_clips_over_200():
             assert clip_res.status_code == 202
 
 
+def test_processor_window_grouping_and_format_selector():
+    from app.models import ClipRequest, ClipSegment
+    from app.processor import _build_format_selector, _group_segments_into_windows
+
+    segs = [
+        ClipSegment(label="Clip 1", start_seconds=10, end_seconds=40),
+        ClipSegment(label="Clip 2", start_seconds=50, end_seconds=80),
+        ClipSegment(label="Clip 3", start_seconds=3600, end_seconds=3630),
+    ]
+    windows = _group_segments_into_windows(segs, gap_seconds=20.0)
+    assert len(windows) == 2
+    assert windows[0][0] == 10 and windows[0][1] == 80 and len(windows[0][2]) == 2
+    assert windows[1][0] == 3600 and windows[1][1] == 3630 and len(windows[1][2]) == 1
+
+    req = ClipRequest(
+        url="https://youtu.be/dQw4w9WgXcQ",
+        segments=[segs[0]],
+        quality="1080p",
+        format="mp4",
+    )
+    fmt = _build_format_selector(req)
+    assert "vcodec^=avc1" in fmt
+    assert "vcodec!^=av01" in fmt
+
+
+
 
 
 

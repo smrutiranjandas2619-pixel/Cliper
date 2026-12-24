@@ -275,9 +275,13 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
 
       if (info.qualities.length > 0) {
         const preferred =
-          info.qualities.find((q) => q.label === "1080p") ??
-          info.qualities.find((q) => q.label === "720p") ??
-          info.qualities[info.qualities.length - 1];
+          info.duration > 3600
+            ? info.qualities.find((q) => q.label === "720p") ??
+              info.qualities.find((q) => q.label === "1080p") ??
+              info.qualities[info.qualities.length - 1]
+            : info.qualities.find((q) => q.label === "1080p") ??
+              info.qualities.find((q) => q.label === "720p") ??
+              info.qualities[info.qualities.length - 1];
         setQuality(preferred.label);
       }
 

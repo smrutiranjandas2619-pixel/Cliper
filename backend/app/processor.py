@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import hashlib
 import json
 import logging
 import os
@@ -229,10 +230,12 @@ def _build_format_selector(request: ClipRequest) -> str:
             f"bestvideo[height<={max_h}]+{audio_filter}/best[height<={max_h}]/best"
         )
 
-    # Prefer avc1 (H.264) + m4a (AAC) so MP4 clips can use instant zero-reencode stream copy!
+    # Prefer avc1 (H.264) + m4a for zero-reencode stream copy; avoid slow AV1 CPU decode when possible
     return (
         f"bestvideo[height<={max_h}][vcodec^=avc1][ext=mp4]+{audio_filter}[ext=m4a]/"
-        f"bestvideo[height<={max_h}][ext=mp4]+{audio_filter}[ext=m4a]/"
+        f"bestvideo[height<={max_h}][vcodec^=vp9]+{audio_filter}/"
+        f"bestvideo[height<={max_h}][vcodec!^=av01][ext=mp4]+{audio_filter}[ext=m4a]/"
+        f"bestvideo[height<={max_h}][vcodec!^=av01]+{audio_filter}/"
         f"bestvideo[height<={max_h}]+{audio_filter}/best[height<={max_h}]/best"
     )
 
@@ -276,7 +279,7 @@ def _download_media_sync(
         "noplaylist": True,
         "format": format_selector,
         "outtmpl": out_template,
-        "concurrent_fragment_downloads": 2 if LOW_MEMORY_MODE else 8,
+        "concurrent_fragment_downloads": 5 if LOW_MEMORY_MODE else 10,
         "buffersize": 65536,
         "merge_output_format": "mp4",
         "progress_hooks": [_hook],
@@ -438,6 +441,79 @@ def _create_zip_bundle_sync(zip_path: Path, clip_paths: list[tuple[Path, str]]) 
                 zf.write(path, arcname=arcname)
 
 
+def _group_segments_into_windows(
+    segments: list[Any],
+    gap_seconds: float = 20.0,
+) -> list[tuple[float, float, list[tuple[int, Any]]]]:
+    """Merge nearby segments into compact download windows so sparse cuts skip full downloads."""
+    indexed = sorted(enumerate(segments), key=lambda item: (item[1].start_seconds, item[1].end_seconds))
+    windows: list[tuple[float, float, list[tuple[int, Any]]]] = []
+    for idx, seg in indexed:
+        if not windows or seg.start_seconds > windows[-1][1] + gap_seconds:
+            windows.append((seg.start_seconds, seg.end_seconds, [(idx, seg)]))
+        else:
+            win_start, win_end, items = windows[-1]
+            items.append((idx, seg))
+            windows[-1] = (win_start, max(win_end, seg.end_seconds), items)
+    return windows
+
+
+def _source_cache_dir() -> Path:
+    cache_root = settings.temp_dir / "_source_cache"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    return cache_root
+
+
+def _build_source_cache_key(canonical_url: str, format_selector: str, subtitle_lang: str | None) -> str:
+    raw = f"{canonical_url}|{format_selector}|{subtitle_lang or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def _get_cached_source(cache_key: str) -> tuple[Path, Path | None] | None:
+    entry = _source_cache_dir() / cache_key
+    if not entry.is_dir():
+        return None
+    cutoff = time.time() - (settings.file_ttl_minutes * 60)
+    try:
+        if entry.stat().st_mtime < cutoff:
+            shutil.rmtree(entry, ignore_errors=True)
+            return None
+        media = _find_downloaded_media(entry)
+        if not media or not media.exists():
+            return None
+        os.utime(entry, None)
+        return media, _find_subtitle_file(entry)
+    except OSError:
+        return None
+
+
+def _store_cached_source(cache_key: str, source_dir: Path) -> None:
+    """Persist a full source download cleanly if size and free disk space stay within container bounds."""
+    media = _find_downloaded_media(source_dir)
+    if not media or not media.exists():
+        return
+    max_cache_bytes = (600 if LOW_MEMORY_MODE else 2048) * 1024 * 1024
+    try:
+        size = media.stat().st_size
+        free_bytes = shutil.disk_usage(settings.temp_dir).free
+        if size > max_cache_bytes or free_bytes < (size + 512 * 1024 * 1024):
+            return
+        cache_root = _source_cache_dir()
+        target = cache_root / cache_key
+        if target.exists():
+            os.utime(target, None)
+            return
+        existing = sorted(
+            (p for p in cache_root.iterdir() if p.is_dir()),
+            key=lambda p: p.stat().st_mtime,
+        )
+        while len(existing) >= 2:
+            shutil.rmtree(existing.pop(0), ignore_errors=True)
+        shutil.move(str(source_dir), str(target))
+    except OSError as exc:
+        logger.debug("Skipping source cache store: %s", exc)
+
+
 async def process_clip_job(job_id: str, request: ClipRequest) -> None:
     job = await queue_manager.get_job(job_id)
     if not job:
@@ -450,194 +526,28 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
     format_selector = _build_format_selector(request)
     total_segments = len(request.segments)
     safe_title = _slugify(job.video_title or video_id)
+    subtitle_lang = request.subtitle_language if request.include_subtitles else None
+    cache_key = _build_source_cache_key(canonical_url, format_selector, subtitle_lang)
 
-    try:
-        if total_segments > 2:
-            # Fast batch path: download the video once with concurrent fragments, then slice in parallel
-            shared_dir = job_dir / "shared"
-            shared_dir.mkdir(parents=True, exist_ok=True)
+    async def _slice_from_source(
+        source_file: Path,
+        pad_start: float,
+        indexed_segments: list[tuple[int, Any]],
+        shared_sub_url: str | None,
+        source_codecs: tuple[str | None, str | None],
+        base_pct: int,
+        span_pct: int,
+    ) -> list[tuple[int, ClipFileResult, tuple[Path, str]]]:
+        sem = asyncio.Semaphore(MAX_PARALLEL_FFMPEG)
+        completed_local = 0
+        progress_lock = asyncio.Lock()
+        count_local = len(indexed_segments)
 
-            job.status = "fetching"
-            job.progress = 12
-            job.message = f"Downloading source video once for {total_segments} clips..."
-            await queue_manager.save_job(job)
-
-            subtitle_lang = request.subtitle_language if request.include_subtitles else None
-            use_range = total_segments <= 4
-            min_start = min(s.start_seconds for s in request.segments)
-            max_end = max(s.end_seconds for s in request.segments)
-
-            loop = asyncio.get_running_loop()
-
-            def _emit_dl_progress(ratio: float, msg: str) -> None:
-                pct = 8 + int(ratio * 20)
-
-                async def _update() -> None:
-                    if job.status == "fetching":
-                        job.progress = max(job.progress, min(28, pct))
-                        job.message = msg
-                        await queue_manager.save_job(job)
-
-                asyncio.run_coroutine_threadsafe(_update(), loop)
-
-            try:
-                dl_res = await asyncio.to_thread(
-                    _download_media_sync,
-                    canonical_url,
-                    str(shared_dir / "source.%(ext)s"),
-                    format_selector,
-                    min_start,
-                    max_end,
-                    subtitle_lang,
-                    use_range,
-                    _emit_dl_progress,
-                    is_youtube,
-                )
-            except DownloadError as exc:
-                mapped = map_ytdlp_error(exc, source_label=platform_label)
-                raise RuntimeError(mapped.detail) from exc
-
-            source_file = _find_downloaded_media(shared_dir)
-            if not source_file:
-                raise RuntimeError("Failed to download video stream for clipping.")
-
-            pad_start = float(dl_res["pad_start"])
-            source_codecs = await asyncio.to_thread(_probe_codecs_sync, source_file)
-
-            shared_sub_url: str | None = None
-            sub_file = _find_subtitle_file(shared_dir)
-            if sub_file and sub_file.exists():
-                target_sub = job_dir / f"subtitle_0{sub_file.suffix}"
-                sub_file.replace(target_sub)
-                shared_sub_url = f"/api/download/{job_id}/subtitle?index=0"
-
-            fast_copy = _can_stream_copy(
-                source_codecs[0],
-                source_codecs[1],
-                request.format,
-                request.aspect_ratio,
-                request.overlay_text,
-            )
-            job.status = "trimming" if fast_copy else "encoding"
-            job.progress = 30
-            job.message = (
-                f"Fast-splitting {total_segments} clips in parallel (stream copy)..."
-                if fast_copy
-                else f"Encoding {total_segments} clips across {MAX_PARALLEL_FFMPEG} parallel workers..."
-            )
-            await queue_manager.save_job(job)
-
-            sem = asyncio.Semaphore(MAX_PARALLEL_FFMPEG)
-            completed_count = 0
-            progress_lock = asyncio.Lock()
-
-            async def _process_one(idx: int, segment) -> tuple[ClipFileResult, tuple[Path, str]]:
-                nonlocal completed_count
-                async with sem:
-                    clip_duration = segment.end_seconds - segment.start_seconds
-                    relative_start = max(0.0, segment.start_seconds - pad_start)
-                    safe_label = _slugify(segment.label)
-                    out_filename = f"{safe_title}_{safe_label}.{request.format}"
-                    out_path = job_dir / f"clip_{idx}_{out_filename}"
-
-                    await asyncio.to_thread(
-                        _run_ffmpeg_trim_sync,
-                        source_file,
-                        out_path,
-                        relative_start,
-                        clip_duration,
-                        request.format,
-                        request.aspect_ratio,
-                        request.overlay_text,
-                        request.overlay_position,
-                        request.overlay_style,
-                        request.overlay_size,
-                        source_codecs,
-                    )
-
-                    async with progress_lock:
-                        completed_count += 1
-                        pct = 30 + int((completed_count / total_segments) * 65)
-                        job.progress = min(96, pct)
-                        job.message = f"Processed {completed_count}/{total_segments} clips..."
-                        await queue_manager.save_job(job)
-
-                    result = ClipFileResult(
-                        index=idx,
-                        label=segment.label,
-                        filename=out_filename,
-                        file_size_bytes=out_path.stat().st_size,
-                        duration_seconds=round(clip_duration, 2),
-                        download_url=f"/api/download/{job_id}?index={idx}",
-                        preview_url=f"/api/download/{job_id}?index={idx}&preview=1",
-                        subtitle_url=shared_sub_url if idx == 0 else None,
-                    )
-                    return result, (out_path, out_filename)
-
-            batch_outputs = await asyncio.gather(
-                *(_process_one(idx, seg) for idx, seg in enumerate(request.segments))
-            )
-            results = [item[0] for item in batch_outputs]
-            created_files = [item[1] for item in batch_outputs]
-        else:
-            # Small job (1–2 clips): fetch only requested time range(s)
-            results = []
-            created_files = []
-            for idx, segment in enumerate(request.segments):
-                seg_dir = job_dir / f"seg_{idx}"
-                seg_dir.mkdir(parents=True, exist_ok=True)
-                base_progress = int((idx / total_segments) * 85)
-
-                job.status = "fetching"
-                job.progress = min(90, base_progress + 10)
-                job.message = f"Fetching stream for {segment.label} ({idx + 1}/{total_segments})..."
-                await queue_manager.save_job(job)
-
-                subtitle_lang = request.subtitle_language if (request.include_subtitles and idx == 0) else None
-                try:
-                    dl_res = await asyncio.to_thread(
-                        _download_media_sync,
-                        canonical_url,
-                        str(seg_dir / "source.%(ext)s"),
-                        format_selector,
-                        segment.start_seconds,
-                        segment.end_seconds,
-                        subtitle_lang,
-                        True,
-                        None,
-                        is_youtube,
-                    )
-                except DownloadError as exc:
-                    mapped = map_ytdlp_error(exc, source_label=platform_label)
-                    raise RuntimeError(mapped.detail) from exc
-
-                source_file = _find_downloaded_media(seg_dir)
-                if not source_file:
-                    raise RuntimeError("Failed to download video stream for clipping.")
-
-                pad_start = float(dl_res["pad_start"])
-                source_codecs = await asyncio.to_thread(_probe_codecs_sync, source_file)
-
-                sub_file = _find_subtitle_file(seg_dir)
-                sub_url = None
-                if sub_file and sub_file.exists():
-                    target_sub = job_dir / f"subtitle_{idx}{sub_file.suffix}"
-                    sub_file.replace(target_sub)
-                    sub_url = f"/api/download/{job_id}/subtitle?index={idx}"
-
-                job.status = "trimming"
-                job.progress = min(94, base_progress + max(2, int(25 / total_segments)))
-                job.message = f"Trimming {segment.label} ({idx + 1}/{total_segments})..."
-                await queue_manager.save_job(job)
-
+        async def _process_one(idx: int, segment) -> tuple[int, ClipFileResult, tuple[Path, str]]:
+            nonlocal completed_local
+            async with sem:
                 clip_duration = segment.end_seconds - segment.start_seconds
                 relative_start = max(0.0, segment.start_seconds - pad_start)
-
-                job.status = "encoding"
-                job.progress = min(97, base_progress + max(4, int(55 / total_segments)))
-                job.message = f"Encoding {segment.label} ({idx + 1}/{total_segments}) to {request.format.upper()}..."
-                await queue_manager.save_job(job)
-
                 safe_label = _slugify(segment.label)
                 out_filename = f"{safe_title}_{safe_label}.{request.format}"
                 out_path = job_dir / f"clip_{idx}_{out_filename}"
@@ -657,19 +567,211 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
                     source_codecs,
                 )
 
-                created_files.append((out_path, out_filename))
-                results.append(
-                    ClipFileResult(
-                        index=idx,
-                        label=segment.label,
-                        filename=out_filename,
-                        file_size_bytes=out_path.stat().st_size,
-                        duration_seconds=round(clip_duration, 2),
-                        download_url=f"/api/download/{job_id}?index={idx}",
-                        preview_url=f"/api/download/{job_id}?index={idx}&preview=1",
-                        subtitle_url=sub_url,
-                    )
+                async with progress_lock:
+                    completed_local += 1
+                    pct = base_pct + int((completed_local / max(1, count_local)) * span_pct)
+                    job.progress = min(96, pct)
+                    job.message = f"Processed clip {completed_local}/{count_local}..."
+                    await queue_manager.save_job(job)
+
+                result = ClipFileResult(
+                    index=idx,
+                    label=segment.label,
+                    filename=out_filename,
+                    file_size_bytes=out_path.stat().st_size,
+                    duration_seconds=round(clip_duration, 2),
+                    download_url=f"/api/download/{job_id}?index={idx}",
+                    preview_url=f"/api/download/{job_id}?index={idx}&preview=1",
+                    subtitle_url=shared_sub_url if idx == 0 else None,
                 )
+                return idx, result, (out_path, out_filename)
+
+        return list(await asyncio.gather(*(_process_one(idx, seg) for idx, seg in indexed_segments)))
+
+    try:
+        windows = _group_segments_into_windows(request.segments, gap_seconds=20.0)
+        covered_seconds = sum(w_end - w_start for w_start, w_end, _ in windows)
+        cached = _get_cached_source(cache_key)
+        use_full_download = cached is not None or len(windows) > 12 or covered_seconds > 1800
+
+        ordered_results: list[ClipFileResult | None] = [None] * total_segments
+        ordered_files: list[tuple[Path, str] | None] = [None] * total_segments
+
+        if use_full_download:
+            shared_dir = job_dir / "shared"
+            used_cache = cached is not None
+
+            if cached is not None:
+                source_file, sub_file = cached
+                job.status = "trimming"
+                job.progress = 28
+                job.message = f"Using cached video for {total_segments} clip(s)..."
+                await queue_manager.save_job(job)
+            else:
+                shared_dir.mkdir(parents=True, exist_ok=True)
+                job.status = "fetching"
+                job.progress = 12
+                job.message = f"Downloading source video once for {total_segments} clips..."
+                await queue_manager.save_job(job)
+
+                loop = asyncio.get_running_loop()
+
+                def _emit_dl_progress(ratio: float, msg: str) -> None:
+                    pct = 8 + int(ratio * 20)
+
+                    async def _update() -> None:
+                        if job.status == "fetching":
+                            job.progress = max(job.progress, min(28, pct))
+                            job.message = msg
+                            await queue_manager.save_job(job)
+
+                    asyncio.run_coroutine_threadsafe(_update(), loop)
+
+                try:
+                    await asyncio.to_thread(
+                        _download_media_sync,
+                        canonical_url,
+                        str(shared_dir / "source.%(ext)s"),
+                        format_selector,
+                        None,
+                        None,
+                        subtitle_lang,
+                        False,
+                        _emit_dl_progress,
+                        is_youtube,
+                    )
+                except DownloadError as exc:
+                    mapped = map_ytdlp_error(exc, source_label=platform_label)
+                    raise RuntimeError(mapped.detail) from exc
+
+                source_file = _find_downloaded_media(shared_dir)
+                if not source_file:
+                    raise RuntimeError("Failed to download video stream for clipping.")
+                sub_file = _find_subtitle_file(shared_dir)
+
+            source_codecs = await asyncio.to_thread(_probe_codecs_sync, source_file)
+
+            shared_sub_url: str | None = None
+            if sub_file and sub_file.exists():
+                target_sub = job_dir / f"subtitle_0{sub_file.suffix}"
+                shutil.copy2(sub_file, target_sub) if used_cache else sub_file.replace(target_sub)
+                shared_sub_url = f"/api/download/{job_id}/subtitle?index=0"
+
+            fast_copy = _can_stream_copy(
+                source_codecs[0],
+                source_codecs[1],
+                request.format,
+                request.aspect_ratio,
+                request.overlay_text,
+            )
+            job.status = "trimming" if fast_copy else "encoding"
+            job.progress = 30
+            job.message = (
+                f"Fast-splitting {total_segments} clips (stream copy)..."
+                if fast_copy
+                else f"Encoding {total_segments} clips across {MAX_PARALLEL_FFMPEG} parallel worker(s)..."
+            )
+            await queue_manager.save_job(job)
+
+            indexed_all = list(enumerate(request.segments))
+            sliced = await _slice_from_source(
+                source_file=source_file,
+                pad_start=0.0,
+                indexed_segments=indexed_all,
+                shared_sub_url=shared_sub_url,
+                source_codecs=source_codecs,
+                base_pct=30,
+                span_pct=65,
+            )
+            for idx, res, file_pair in sliced:
+                ordered_results[idx] = res
+                ordered_files[idx] = file_pair
+
+            if not used_cache and shared_dir.exists():
+                _store_cached_source(cache_key, shared_dir)
+        else:
+            # Smart range path: download only compact merged windows instead of multi-hour full files
+            num_windows = len(windows)
+            for w_idx, (win_start, win_end, win_items) in enumerate(windows):
+                win_dir = job_dir / f"win_{w_idx}"
+                win_dir.mkdir(parents=True, exist_ok=True)
+                base_progress = int((w_idx / num_windows) * 85)
+                next_progress = int(((w_idx + 1) / num_windows) * 85)
+
+                job.status = "fetching"
+                job.progress = min(90, base_progress + 8)
+                job.message = (
+                    f"Fetching range {w_idx + 1}/{num_windows} ({len(win_items)} clip(s))..."
+                    if num_windows > 1
+                    else f"Fetching stream range for {len(win_items)} clip(s)..."
+                )
+                await queue_manager.save_job(job)
+
+                include_first_sub = bool(subtitle_lang and any(idx == 0 for idx, _ in win_items))
+                try:
+                    dl_res = await asyncio.to_thread(
+                        _download_media_sync,
+                        canonical_url,
+                        str(win_dir / "source.%(ext)s"),
+                        format_selector,
+                        win_start,
+                        win_end,
+                        subtitle_lang if include_first_sub else None,
+                        True,
+                        None,
+                        is_youtube,
+                    )
+                except DownloadError as exc:
+                    mapped = map_ytdlp_error(exc, source_label=platform_label)
+                    raise RuntimeError(mapped.detail) from exc
+
+                source_file = _find_downloaded_media(win_dir)
+                if not source_file:
+                    raise RuntimeError("Failed to download video stream for clipping.")
+
+                pad_start = float(dl_res["pad_start"])
+                source_codecs = await asyncio.to_thread(_probe_codecs_sync, source_file)
+
+                sub_url = None
+                sub_file = _find_subtitle_file(win_dir)
+                if include_first_sub and sub_file and sub_file.exists():
+                    target_sub = job_dir / f"subtitle_0{sub_file.suffix}"
+                    sub_file.replace(target_sub)
+                    sub_url = f"/api/download/{job_id}/subtitle?index=0"
+
+                fast_copy = _can_stream_copy(
+                    source_codecs[0],
+                    source_codecs[1],
+                    request.format,
+                    request.aspect_ratio,
+                    request.overlay_text,
+                )
+                job.status = "trimming" if fast_copy else "encoding"
+                job.progress = min(94, base_progress + max(4, int((next_progress - base_progress) * 0.4)))
+                job.message = (
+                    f"Fast-trimming {len(win_items)} clip(s) (stream copy)..."
+                    if fast_copy
+                    else f"Encoding {len(win_items)} clip(s) to {request.format.upper()}..."
+                )
+                await queue_manager.save_job(job)
+
+                sliced = await _slice_from_source(
+                    source_file=source_file,
+                    pad_start=pad_start,
+                    indexed_segments=win_items,
+                    shared_sub_url=sub_url,
+                    source_codecs=source_codecs,
+                    base_pct=job.progress,
+                    span_pct=max(5, next_progress - job.progress),
+                )
+                for idx, res, file_pair in sliced:
+                    ordered_results[idx] = res
+                    ordered_files[idx] = file_pair
+
+                shutil.rmtree(win_dir, ignore_errors=True)
+
+        results = [r for r in ordered_results if r is not None]
+        created_files = [f for f in ordered_files if f is not None]
 
         if len(created_files) > 1:
             zip_path = job_dir / f"bundle_{safe_title}_clips.zip"

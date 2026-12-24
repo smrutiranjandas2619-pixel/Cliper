@@ -19,6 +19,17 @@ async def cleanup_expired_files_once() -> int:
     for item in settings.temp_dir.iterdir():
         if not item.is_dir():
             continue
+        if item.name == "_source_cache":
+            for cached in item.iterdir():
+                if not cached.is_dir():
+                    continue
+                try:
+                    if cached.stat().st_mtime < cutoff:
+                        shutil.rmtree(cached, ignore_errors=True)
+                        removed += 1
+                except Exception as exc:
+                    logger.warning("Failed to clean cached source %s: %s", cached, exc)
+            continue
         try:
             mtime = item.stat().st_mtime
             if mtime < cutoff:
