@@ -28,6 +28,7 @@ import { useI18n } from "../context/I18nContext";
 import { useHistory } from "../context/HistoryContext";
 import { useAuth } from "../context/AuthContext";
 import { Hero3DBackdrop } from "../components/Hero3DBackdrop";
+import { SupportedPlatformsStrip } from "../components/SupportedPlatformsStrip";
 import { VideoPreview } from "../components/VideoPreview";
 import { TimelineSlider } from "../components/TimelineSlider";
 import { ClipSegmentList } from "../components/ClipSegmentList";
@@ -526,6 +527,8 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
             <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
             <span>{t("legalNotice")}</span>
           </p>
+
+          <SupportedPlatformsStrip />
         </div>
       </section>
 
