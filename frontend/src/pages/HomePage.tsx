@@ -229,7 +229,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
   const handleFetchVideo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!urlInput.trim()) {
-      setErrorMsg("Please paste a valid YouTube link first.");
+      setErrorMsg("Please paste a valid video link first.");
       return;
     }
 
@@ -498,7 +498,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 placeholder={t("inputPlaceholder")}
-                aria-label="Paste YouTube link"
+                aria-label="Paste video link"
                 className="min-h-[56px] w-full rounded-2xl border border-slate-300 bg-slate-50 pl-12 pr-4 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-violet-500 focus:ring-4 focus:ring-violet-500/15 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
             </div>
@@ -682,7 +682,7 @@ export function HomePage({ onReplayIntro }: HomePageProps) {
                 {
                   icon: Link2,
                   title: "1. Paste Link & Preview",
-                  desc: "Paste any authorized YouTube link to preview thumbnail, title, duration, and formats before paying.",
+                  desc: "Paste any authorized YouTube, Twitch, Kick, Google Drive, or web video link to preview before paying.",
                 },
                 {
                   icon: Scissors,

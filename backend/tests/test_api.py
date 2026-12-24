@@ -792,3 +792,58 @@ def test_youtube_bot_error_mapping_and_fallback_extraction(tmp_path, monkeypatch
             yt_mod.extract_info_with_fallback("https://www.youtube.com/watch?v=Fghb_ONEqDA")
     assert fast_fail_attempts == 1
 
+
+def test_multi_platform_url_resolution_ssrf_and_embeds():
+    import asyncio
+    from fastapi import HTTPException
+    from app import youtube as yt_mod
+
+    # Accepted platforms
+    tw_url, _, tw_is_yt, tw_plat, tw_label = yt_mod.resolve_media_target("https://www.twitch.tv/videos/2145678901")
+    assert tw_is_yt is False and tw_plat == "twitch" and tw_label == "Twitch"
+    assert yt_mod._build_embed_url("twitch", "2145678901", tw_url) == "https://player.twitch.tv/?video=2145678901&autoplay=false"
+
+    tw_clip_url, _, _, tw_clip_plat, _ = yt_mod.resolve_media_target("https://clips.twitch.tv/FunnyClipSlug")
+    assert tw_clip_plat == "twitch"
+    assert yt_mod._build_embed_url("twitch", "FunnyClipSlug", tw_clip_url) == "https://clips.twitch.tv/embed?clip=FunnyClipSlug&autoplay=false"
+
+    gd_url, _, gd_is_yt, gd_plat, _ = yt_mod.resolve_media_target("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view?usp=sharing")
+    assert gd_is_yt is False and gd_plat == "google_drive"
+    assert yt_mod._build_embed_url("google_drive", "1AbCdEfGhIjKlMnOp", gd_url) == "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/preview"
+
+    kick_url, _, kick_is_yt, kick_plat, kick_label = yt_mod.resolve_media_target("https://kick.com/creator/clips/clip_01ABC")
+    assert kick_is_yt is False and kick_plat == "kick" and kick_label == "Kick"
+    assert yt_mod._build_embed_url("kick", "clip_01ABC", kick_url) is None
+
+    # SSRF & disallowed scheme protections
+    for bad_url in [
+        "http://127.0.0.1:8000/secret",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/internal.mp4",
+        "http://localhost/video.mp4",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+    ]:
+        with pytest.raises(HTTPException) as exc:
+            yt_mod.resolve_media_target(bad_url)
+        assert exc.value.status_code == 400
+
+    # End-to-end fetch_video_info on single-stream direct format (e.g. Google Drive / generic MP4 without formats list)
+    mock_raw = {
+        "id": "1AbCdEfGhIjKlMnOp",
+        "title": "Podcast Episode Raw Cut",
+        "uploader": "Studio Drive",
+        "duration": 95.4,
+        "url": "https://cdn.example.com/raw.mp4",
+        "ext": "mp4",
+        "extractor_key": "GoogleDrive",
+    }
+    with patch("app.youtube._fetch_info_sync", return_value=mock_raw):
+        info = asyncio.run(yt_mod.fetch_video_info("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view"))
+    assert info.platform == "google_drive"
+    assert info.embed_url == "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/preview"
+    assert info.duration == 95
+    assert info.thumbnail == ""
+    assert [q.label for q in info.qualities] == ["1080p"]
+
+

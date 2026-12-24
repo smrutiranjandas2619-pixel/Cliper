@@ -33,6 +33,8 @@ export interface VideoInfoResponse {
   duration: number;
   thumbnail: string;
   webpage_url: string;
+  platform?: string;
+  embed_url?: string | null;
   is_live: boolean;
   audio_tracks: AudioTrackOption[];
   qualities: QualityOption[];

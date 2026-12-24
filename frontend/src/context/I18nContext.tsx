@@ -11,10 +11,10 @@ const TRANSLATIONS: Record<UILanguage, Record<string, string>> = {
     navContact: "Contact",
     historyBtn: "History",
     heroBadge: "Zero Watermarks • Fast Trim • Creator Safe",
-    heroTitle: "Cut Clean YouTube Clips in Seconds",
+    heroTitle: "Cut Clean Video Clips in Seconds",
     heroSubtitle:
-      "Trim exact moments from videos you own or have permission to use. Pick audio tracks, aspect ratios, and HD quality — with no watermark ever.",
-    inputPlaceholder: "Paste YouTube link (e.g. https://youtube.com/watch?v=...)",
+      "Trim exact moments from YouTube, Twitch, Kick, Google Drive & 1,000+ video links you own or have permission to use — with zero watermarks.",
+    inputPlaceholder: "Paste link (YouTube, Twitch, Kick, Google Drive, Vimeo...)",
     fetchBtn: "Fetch Video",
     fetchingBtn: "Fetching...",
     legalNotice:
@@ -34,10 +34,10 @@ const TRANSLATIONS: Record<UILanguage, Record<string, string>> = {
     navContact: "Contacto",
     historyBtn: "Historial",
     heroBadge: "Sin marcas de agua • Corte preciso",
-    heroTitle: "Corta clips limpios de YouTube en segundos",
+    heroTitle: "Corta clips limpios de cualquier video en segundos",
     heroSubtitle:
-      "Recorta momentos exactos de videos propios o con permiso. Elige idioma de audio, formato, relación de aspecto y calidad HD sin marca de agua.",
-    inputPlaceholder: "Pega el enlace de YouTube (ej. https://youtube.com/watch?v=...)",
+      "Recorta momentos exactos de YouTube, Twitch, Kick, Google Drive y más de 1,000 sitios propios o autorizados, sin marca de agua.",
+    inputPlaceholder: "Pega el enlace (YouTube, Twitch, Kick, Google Drive...)",
     fetchBtn: "Obtener video",
     fetchingBtn: "Cargando...",
     legalNotice:
@@ -57,10 +57,10 @@ const TRANSLATIONS: Record<UILanguage, Record<string, string>> = {
     navContact: "संपर्क",
     historyBtn: "इतिहास",
     heroBadge: "बिना वॉटरमार्क • तेज़ ट्रिम",
-    heroTitle: "सेकंडों में साफ YouTube क्लिप्स काटें",
+    heroTitle: "सेकंडों में साफ वीडियो क्लिप्स काटें",
     heroSubtitle:
-      "अपने खुद के या अनुमति वाले वीडियो से सटीक हिस्से काटें। ऑडियो भाषा, क्वालिटी और आस्पेक्ट रेशियो चुनें — बिना किसी वॉटरमार्क के।",
-    inputPlaceholder: "YouTube लिंक पेस्ट करें (जैसे https://youtube.com/watch?v=...)",
+      "YouTube, Twitch, Kick, Google Drive और 1,000+ वेबसाइटों के अपने या अनुमति वाले वीडियो से सटीक हिस्से काटें — बिना किसी वॉटरमार्क के।",
+    inputPlaceholder: "वीडियो लिंक पेस्ट करें (YouTube, Twitch, Kick, Google Drive...)",
     fetchBtn: "वीडियो लाएं",
     fetchingBtn: "लोड हो रहा है...",
     legalNotice:
@@ -80,10 +80,10 @@ const TRANSLATIONS: Record<UILanguage, Record<string, string>> = {
     navContact: "Contact",
     historyBtn: "Historique",
     heroBadge: "Sans filigrane • Découpe rapide",
-    heroTitle: "Découpez des clips YouTube propres en quelques secondes",
+    heroTitle: "Découpez des clips vidéo propres en quelques secondes",
     heroSubtitle:
-      "Extrayez des moments précis de vos propres vidéos ou contenus autorisés. Choisissez la piste audio, le format et la qualité HD sans aucun filigrane.",
-    inputPlaceholder: "Collez le lien YouTube (ex. https://youtube.com/watch?v=...)",
+      "Extrayez des moments précis depuis YouTube, Twitch, Kick, Google Drive et plus de 1 000 sites autorisés — sans aucun filigrane.",
+    inputPlaceholder: "Collez un lien (YouTube, Twitch, Kick, Google Drive...)",
     fetchBtn: "Analyser la vidéo",
     fetchingBtn: "Chargement...",
     legalNotice:

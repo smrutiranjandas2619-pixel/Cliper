@@ -16,7 +16,7 @@ from app.config import settings
 from app.db import get_conn
 from app.models import ClipFileResult, ClipRequest
 from app.queue_manager import queue_manager
-from app.youtube import extract_info_with_fallback, extract_youtube_id, map_ytdlp_error
+from app.youtube import extract_info_with_fallback, map_ytdlp_error, resolve_media_target
 
 logger = logging.getLogger("cliper.processor")
 
@@ -202,7 +202,7 @@ def _build_format_selector(request: ClipRequest) -> str:
         audio_filter = "bestaudio"
 
     if request.format == "mp3":
-        return audio_filter
+        return f"{audio_filter}/best"
 
     max_h = QUALITY_TO_HEIGHT.get(request.quality, 1080)
     if request.format == "webm":
@@ -228,6 +228,7 @@ def _download_media_sync(
     subtitle_lang: str | None,
     use_range_download: bool,
     on_progress: Callable[[float, str], None] | None = None,
+    is_youtube: bool = True,
 ) -> dict[str, Any]:
     """Download either the full video (faster for large multi-clip splits) or a targeted range."""
     pad_start = 0.0
@@ -279,7 +280,7 @@ def _download_media_sync(
             }
         )
 
-    info = extract_info_with_fallback(canonical_url, ydl_opts, download=True)
+    info = extract_info_with_fallback(canonical_url, ydl_opts, download=True, is_youtube=is_youtube)
     return {"info": info, "pad_start": pad_start}
 
 
@@ -419,8 +420,7 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
     job_dir = settings.temp_dir / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    video_id = extract_youtube_id(request.url)
-    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    canonical_url, video_id, is_youtube, _, platform_label = resolve_media_target(request.url)
     format_selector = _build_format_selector(request)
     total_segments = len(request.segments)
     safe_title = _slugify(job.video_title or video_id)
@@ -465,9 +465,10 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
                     subtitle_lang,
                     use_range,
                     _emit_dl_progress,
+                    is_youtube,
                 )
             except DownloadError as exc:
-                mapped = map_ytdlp_error(exc)
+                mapped = map_ytdlp_error(exc, source_label=platform_label)
                 raise RuntimeError(mapped.detail) from exc
 
             source_file = _find_downloaded_media(shared_dir)
@@ -577,9 +578,11 @@ async def process_clip_job(job_id: str, request: ClipRequest) -> None:
                         segment.end_seconds,
                         subtitle_lang,
                         True,
+                        None,
+                        is_youtube,
                     )
                 except DownloadError as exc:
-                    mapped = map_ytdlp_error(exc)
+                    mapped = map_ytdlp_error(exc, source_label=platform_label)
                     raise RuntimeError(mapped.detail) from exc
 
                 source_file = _find_downloaded_media(seg_dir)

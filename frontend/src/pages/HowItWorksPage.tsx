@@ -5,7 +5,7 @@ const STEPS = [
   {
     icon: Link2,
     title: "1. Paste an Authorized Link",
-    desc: "Paste the URL of a video you own, created, or have Creative Commons / explicit permission to clip.",
+    desc: "Paste a link from YouTube, Twitch, Kick, Google Drive, Vimeo, or 1,000+ supported sites that you own or have permission to clip.",
   },
   {
     icon: Scissors,

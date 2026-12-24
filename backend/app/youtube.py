@@ -1,8 +1,11 @@
 import asyncio
 import base64
+import hashlib
+import ipaddress
 import logging
 import os
 import re
+import socket
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -78,7 +81,7 @@ def extract_youtube_id(raw_url: str) -> str:
     """Validate that the URL is a valid YouTube link and return its 11-char video ID."""
     url = raw_url.strip()
     if not url:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please paste a YouTube link.")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please paste a video link.")
 
     if not url.startswith(("http://", "https://")):
         url = f"https://{url}"
@@ -110,6 +113,163 @@ def extract_youtube_id(raw_url: str) -> str:
         )
 
     return video_id
+
+
+def _is_disallowed_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def detect_platform(host: str, extractor_key: str = "") -> tuple[str, str]:
+    """Identify a human-readable platform slug and display label from hostname/extractor."""
+    h = host.lower().removeprefix("www.")
+    ext = extractor_key.lower()
+    if h in YOUTUBE_HOSTS or "youtube" in ext:
+        return "youtube", "YouTube"
+    if "twitch.tv" in h or "twitch" in ext:
+        return "twitch", "Twitch"
+    if h == "kick.com" or h.endswith(".kick.com") or "kick" in ext:
+        return "kick", "Kick"
+    if h in {"drive.google.com", "docs.google.com"} or "googledrive" in ext:
+        return "google_drive", "Google Drive"
+    if "vimeo.com" in h or "vimeo" in ext:
+        return "vimeo", "Vimeo"
+    if "tiktok.com" in h or "tiktok" in ext:
+        return "tiktok", "TikTok"
+    if "instagram.com" in h or "instagram" in ext:
+        return "instagram", "Instagram"
+    if h in {"x.com", "twitter.com", "mobile.twitter.com"} or "twitter" in ext:
+        return "twitter", "X / Twitter"
+    if "facebook.com" in h or h == "fb.watch" or "facebook" in ext:
+        return "facebook", "Facebook"
+    if "reddit.com" in h or h == "redd.it" or "reddit" in ext:
+        return "reddit", "Reddit"
+    if "dailymotion.com" in h or h == "dai.ly" or "dailymotion" in ext:
+        return "dailymotion", "Dailymotion"
+    if "rumble.com" in h or "rumble" in ext:
+        return "rumble", "Rumble"
+    if "loom.com" in h or "loom" in ext:
+        return "loom", "Loom"
+    if "streamable.com" in h or "streamable" in ext:
+        return "streamable", "Streamable"
+    return "web", h or "Video Source"
+
+
+def resolve_media_target(raw_url: str) -> tuple[str, str, bool, str, str]:
+    """Validate any public HTTP(S) media URL (blocking SSRF) and classify platform."""
+    url = raw_url.strip()
+    if not url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please paste a video link.")
+
+    lowered = url.lower()
+    if "://" in url and not lowered.startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only public http:// or https:// video links are supported.",
+        )
+    if not lowered.startswith(("http://", "https://")):
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only public http:// or https:// video links are supported.",
+            )
+        url = f"https://{url}"
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if (
+        not host
+        or "." not in host
+        or host in {"localhost", "localhost.localdomain"}
+        or host.endswith((".local", ".internal", ".localhost"))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a valid public video URL.",
+        )
+
+    # Block literal private/loopback/link-local IPs
+    try:
+        ipaddress.ip_address(host)
+        if _is_disallowed_ip(host):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Private or local network URLs are not allowed.",
+            )
+    except ValueError:
+        # Hostname: inspect resolved IPs when DNS is available to prevent SSRF
+        try:
+            addr_infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            for info_item in addr_infos:
+                resolved_ip = info_item[4][0]
+                if _is_disallowed_ip(resolved_ip):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Private or local network URLs are not allowed.",
+                    )
+        except socket.gaierror:
+            pass
+
+    if host in YOUTUBE_HOSTS:
+        video_id = extract_youtube_id(url)
+        return (
+            f"https://www.youtube.com/watch?v={video_id}",
+            video_id,
+            True,
+            "youtube",
+            "YouTube",
+        )
+
+    platform_slug, platform_label = detect_platform(host)
+    fallback_id = f"{platform_slug}_{hashlib.sha256(url.encode('utf-8')).hexdigest()[:11]}"
+    return url, fallback_id, False, platform_slug, platform_label
+
+
+def _build_embed_url(platform: str, video_id: str, canonical_url: str) -> str | None:
+    if platform == "youtube":
+        return f"https://www.youtube-nocookie.com/embed/{video_id}?enablejsapi=1&rel=0&modestbranding=1"
+    if platform == "google_drive":
+        m = re.search(r"/file/d/([A-Za-z0-9_-]+)", canonical_url)
+        if not m:
+            qs = parse_qs(urlparse(canonical_url).query)
+            drive_id = (qs.get("id") or [None])[0]
+        else:
+            drive_id = m.group(1)
+        if drive_id:
+            return f"https://drive.google.com/file/d/{drive_id}/preview"
+        if re.match(r"^[A-Za-z0-9_-]{10,}$", video_id):
+            return f"https://drive.google.com/file/d/{video_id}/preview"
+        return None
+    if platform == "twitch":
+        vod_match = re.search(r"/videos/(\d+)", canonical_url)
+        if vod_match:
+            return f"https://player.twitch.tv/?video={vod_match.group(1)}&autoplay=false"
+        clip_match = re.search(r"(?:clips\.twitch\.tv/|/clip/)([A-Za-z0-9_-]+)", canonical_url)
+        if clip_match:
+            return f"https://clips.twitch.tv/embed?clip={clip_match.group(1)}&autoplay=false"
+        return None
+    if platform == "vimeo":
+        m = re.search(r"vimeo\.com/(?:video/)?(\d+)", canonical_url)
+        if m:
+            return f"https://player.vimeo.com/video/{m.group(1)}"
+        return None
+    if platform == "dailymotion" and re.match(r"^[A-Za-z0-9]+$", video_id):
+        return f"https://www.dailymotion.com/embed/video/{video_id}"
+    if platform == "loom":
+        m = re.search(r"loom\.com/share/([A-Za-z0-9]+)", canonical_url)
+        if m:
+            return f"https://www.loom.com/embed/{m.group(1)}"
+    return None
 
 
 class _YdlCaptureLogger:
@@ -181,46 +341,60 @@ def _is_definitive_video_error(msg: str) -> bool:
     )
 
 
-def map_ytdlp_error(exc: Exception, captured_logs: list[str] | None = None) -> HTTPException:
+def map_ytdlp_error(
+    exc: Exception,
+    captured_logs: list[str] | None = None,
+    source_label: str = "this source",
+) -> HTTPException:
     """Convert raw yt-dlp exceptions and captured warnings into clear, user-friendly HTTP errors."""
     logs = list(captured_logs or getattr(exc, "_ytdlp_logs", []) or [])
-    logger.warning("yt-dlp error: %s | captured_warnings=%s", exc, logs[-4:])
+    logger.warning("yt-dlp error (%s): %s | captured_warnings=%s", source_label, exc, logs[-4:])
     msg = (str(exc) + "\n" + "\n".join(logs)).lower()
-    if "private video" in msg or "this video is private" in msg:
+    if "unsupported url" in msg:
+        return HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This link is not recognized as a supported video page or direct media file.",
+        )
+    if "private video" in msg or "this video is private" in msg or "permission" in msg or "access denied" in msg:
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This video is private and cannot be accessed.",
+            detail=f"This video on {source_label} is private or restricted. Check sharing permissions and try again.",
         )
     if "sign in to confirm your age" in msg or "age-restricted" in msg or "age gate" in msg:
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This video is age-restricted on YouTube and cannot be fetched anonymously.",
+            detail="This video is age-restricted and cannot be fetched anonymously.",
         )
-    if "members-only" in msg or "join this channel" in msg:
+    if "members-only" in msg or "join this channel" in msg or "subscriber-only" in msg or "subscribers only" in msg:
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This video is restricted to channel members only.",
+            detail=f"This video is restricted to paid members or subscribers on {source_label}.",
         )
-    if "video unavailable" in msg or "has been removed" in msg or "does not exist" in msg:
+    if "quota exceeded" in msg and "google" in msg:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Drive temporarily hit its download quota for this shared file. Please try again later.",
+        )
+    if "video unavailable" in msg or "has been removed" in msg or "does not exist" in msg or "404" in msg:
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="This YouTube video is unavailable or has been removed.",
+            detail=f"This video on {source_label} is unavailable or has been removed.",
         )
     if "copyright" in msg or "blocked it in your country" in msg or "not available in your country" in msg:
         return HTTPException(
             status_code=status.HTTP_451_UNAVAILABLE_FOR_LEGAL_REASONS,
             detail="This video is blocked due to regional or copyright restrictions.",
         )
-    if "live event will begin" in msg or "is_live" in msg:
+    if "live event will begin" in msg or "is_live" in msg or "this live stream" in msg:
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Ongoing live streams cannot be clipped until the stream finishes.",
+            detail="Ongoing live streams cannot be clipped until the broadcast finishes.",
         )
     if _is_bot_check_error(msg):
         return HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "YouTube temporarily blocked automated requests from this server IP (bot check). "
+                f"{source_label} temporarily blocked automated requests from this server IP (bot check). "
                 "Add YOUTUBE_COOKIES or YT_DLP_PROXY in your Render environment settings, or run Cliper locally."
             ),
         )
@@ -228,25 +402,25 @@ def map_ytdlp_error(exc: Exception, captured_logs: list[str] | None = None) -> H
         return HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "YouTube rate-limited this server IP (HTTP 429). "
+                f"{source_label} rate-limited this server IP (HTTP 429). "
                 "Wait a few minutes or configure YOUTUBE_COOKIES / YT_DLP_PROXY in Render Environment."
             ),
         )
     if "timed out" in msg or "timeout" in msg:
         return HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Timed out connecting to YouTube from this server. Please retry in a moment.",
+            detail=f"Timed out connecting to {source_label} from this server. Please retry in a moment.",
         )
     if "no supported javascript runtime" in msg or "nsig extraction failed" in msg:
         return HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="YouTube signature challenge could not be solved right now. Please try again in a moment.",
+            detail="Video signature challenge could not be solved right now. Please try again in a moment.",
         )
     reason = _sanitize_ytdlp_reason(exc, logs)
     suffix = f" ({reason})" if reason else ""
     return HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
-        detail=f"Could not fetch video information from YouTube right now{suffix}. Please verify the link and try again.",
+        detail=f"Could not fetch video information from {source_label} right now{suffix}. Please verify the link and try again.",
     )
 
 
@@ -311,22 +485,29 @@ def _parse_audio_tracks(formats: list[dict[str, Any]]) -> list[AudioTrackOption]
 
 def _parse_qualities(formats: list[dict[str, Any]]) -> list[QualityOption]:
     bucket_fps: dict[int, bool] = {}
+    has_any_video = False
 
     for fmt in formats:
         vcodec = fmt.get("vcodec")
+        ext = (fmt.get("ext") or "").lower()
+        if vcodec == "none":
+            continue
+        if not vcodec and ext in {"mp3", "m4a", "aac", "opus", "ogg", "wav", "flac"}:
+            continue
+        has_any_video = True
         height = fmt.get("height")
-        if not vcodec or vcodec == "none" or not isinstance(height, int):
+        if not isinstance(height, int):
             continue
 
         fps = fmt.get("fps") or 0
-        # Match to standard bucket (allowing slight aspect/encoding height variance like 1078 or 2158)
+        # Match to standard bucket (allowing slight aspect/encoding height variance like 1078 or 716)
         matched_height: int | None = None
         for target_h, _ in QUALITY_BUCKETS:
-            if abs(height - target_h) <= 40:
+            if abs(height - target_h) <= 60:
                 matched_height = target_h
                 break
         if matched_height is None:
-            continue
+            matched_height = min((h for h, _ in QUALITY_BUCKETS), key=lambda h: abs(height - h))
 
         prev_fps = bucket_fps.get(matched_height, False)
         bucket_fps[matched_height] = prev_fps or (fps >= 50)
@@ -335,6 +516,9 @@ def _parse_qualities(formats: list[dict[str, Any]]) -> list[QualityOption]:
     for target_h, label in QUALITY_BUCKETS:
         if target_h in bucket_fps:
             qualities.append(QualityOption(label=label, height=target_h, has_60fps=bucket_fps[target_h]))
+
+    if not qualities and has_any_video:
+        return [QualityOption(label="1080p", height=1080, has_60fps=False)]
 
     # Keep ascending order from 360p up to 4K as requested in UI
     return list(reversed(qualities))
@@ -418,28 +602,36 @@ def extract_info_with_fallback(
     extra_opts: dict[str, Any] | None = None,
     *,
     download: bool = False,
+    is_youtube: bool = True,
 ) -> dict[str, Any]:
-    """Run yt-dlp extract_info across resilient YouTube player_client profiles."""
+    """Run yt-dlp extract_info across resilient client/TLS-impersonation profiles."""
     base_opts = build_ydl_base_opts()
     if extra_opts:
         base_opts.update(extra_opts)
 
-    has_cookies = bool(base_opts.get("cookiefile"))
-    profiles: list[tuple[list[str] | None, bool, bool]] = (
-        [
-            (None, False, True),
-            (["web_safari"], True, True),
-            (["android_vr"], True, False),
-            (None, True, False),
-        ]
-        if has_cookies
-        else [
+    if is_youtube:
+        has_cookies = bool(base_opts.get("cookiefile"))
+        profiles: list[tuple[list[str] | None, bool, bool]] = (
+            [
+                (None, False, True),
+                (["web_safari"], True, True),
+                (["android_vr"], True, False),
+                (None, True, False),
+            ]
+            if has_cookies
+            else [
+                (None, False, False),
+                (None, True, False),
+                (["android_vr"], True, False),
+                (["tv"], False, False),
+            ]
+        )
+    else:
+        # Generic sites (Twitch, Kick, Google Drive, Vimeo, etc.): standard extractor first, then Chrome TLS impersonation
+        profiles = [
             (None, False, False),
             (None, True, False),
-            (["android_vr"], True, False),
-            (["tv"], False, False),
         ]
-    )
 
     last_exc: Exception | None = None
     bot_exc: Exception | None = None
@@ -456,13 +648,14 @@ def extract_info_with_fallback(
         attempt_opts["logger"] = attempt_logger
         if use_impersonate and ImpersonateTarget is not None:
             attempt_opts["impersonate"] = ImpersonateTarget("chrome")
-        yt_args: dict[str, Any] = {}
-        if clients is not None:
-            yt_args["player_client"] = clients
-        if po_token:
-            yt_args["po_token"] = [po_token]
-        if yt_args:
-            attempt_opts["extractor_args"] = {"youtube": yt_args}
+        if is_youtube:
+            yt_args: dict[str, Any] = {}
+            if clients is not None:
+                yt_args["player_client"] = clients
+            if po_token:
+                yt_args["po_token"] = [po_token]
+            if yt_args:
+                attempt_opts["extractor_args"] = {"youtube": yt_args}
 
         try:
             with YoutubeDL(attempt_opts) as ydl:
@@ -481,7 +674,7 @@ def extract_info_with_fallback(
             last_exc = exc
             if _is_bot_check_error(combined_msg) and bot_exc is None:
                 bot_exc = exc
-            if _is_definitive_video_error(combined_msg):
+            if _is_definitive_video_error(combined_msg) or "unsupported url" in combined_msg:
                 setattr(exc, "_ytdlp_logs", collected_logs)
                 raise
 
@@ -491,7 +684,7 @@ def extract_info_with_fallback(
     raise target_exc
 
 
-def _fetch_info_sync(canonical_url: str) -> dict[str, Any]:
+def _fetch_info_sync(canonical_url: str, *, is_youtube: bool = True) -> dict[str, Any]:
     return extract_info_with_fallback(
         canonical_url,
         {
@@ -499,19 +692,24 @@ def _fetch_info_sync(canonical_url: str) -> dict[str, Any]:
             "extract_flat": False,
         },
         download=False,
+        is_youtube=is_youtube,
     )
 
 
 async def fetch_video_info(raw_url: str) -> VideoInfoResponse:
-    video_id = extract_youtube_id(raw_url)
-    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    canonical_url, fallback_id, is_youtube, platform_slug, platform_label = resolve_media_target(raw_url)
 
     try:
-        info = await asyncio.to_thread(_fetch_info_sync, canonical_url)
+        info = await asyncio.to_thread(_fetch_info_sync, canonical_url, is_youtube=is_youtube)
     except DownloadError as exc:
-        raise map_ytdlp_error(exc) from exc
+        raise map_ytdlp_error(exc, source_label=platform_label) from exc
     except Exception as exc:
-        raise map_ytdlp_error(exc) from exc
+        raise map_ytdlp_error(exc, source_label=platform_label) from exc
+
+    if isinstance(info, dict) and info.get("entries"):
+        entries = [e for e in info["entries"] if isinstance(e, dict)]
+        if entries:
+            info = entries[0]
 
     if info.get("is_live"):
         raise HTTPException(
@@ -519,27 +717,43 @@ async def fetch_video_info(raw_url: str) -> VideoInfoResponse:
             detail="Live streams cannot be clipped while active. Try again after the broadcast ends.",
         )
 
-    duration = int(info.get("duration") or 0)
+    raw_duration = float(info.get("duration") or 0)
+    duration = int(round(raw_duration))
+    if raw_duration > 0 and duration == 0:
+        duration = 1
     if duration <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unable to determine the duration of this video.",
         )
 
-    formats = info.get("formats") or []
+    formats = info.get("formats") or ([info] if info.get("url") else [])
     qualities = _parse_qualities(formats)
     audio_tracks = _parse_audio_tracks(formats)
     subtitles = _parse_subtitles(info)
 
-    thumbnail = info.get("thumbnail") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    resolved_id = str(info.get("id") or fallback_id)
+    extractor_key = str(info.get("extractor_key") or info.get("extractor") or "")
+    detected_slug, _ = detect_platform(urlparse(canonical_url).hostname or "", extractor_key)
+    final_platform = platform_slug if platform_slug != "web" else detected_slug
+
+    thumbnail = info.get("thumbnail") or ""
+    if not thumbnail and isinstance(info.get("thumbnails"), list) and info["thumbnails"]:
+        thumbnail = str(info["thumbnails"][-1].get("url") or "")
+    if not thumbnail and is_youtube:
+        thumbnail = f"https://i.ytimg.com/vi/{resolved_id}/hqdefault.jpg"
+
+    embed_url = _build_embed_url(final_platform, resolved_id, canonical_url)
 
     return VideoInfoResponse(
-        video_id=video_id,
+        video_id=resolved_id,
         title=info.get("title") or "Untitled Video",
-        uploader=info.get("uploader") or info.get("channel") or "YouTube Creator",
+        uploader=info.get("uploader") or info.get("channel") or info.get("creator") or platform_label,
         duration=duration,
         thumbnail=thumbnail,
-        webpage_url=canonical_url,
+        webpage_url=info.get("webpage_url") or canonical_url,
+        platform=final_platform,
+        embed_url=embed_url,
         is_live=False,
         audio_tracks=audio_tracks,
         qualities=qualities,
