@@ -270,6 +270,10 @@ def get_subscription_summary(user_id: str) -> dict[str, Any]:
     fair_use = get_fair_use_settings()
 
     with get_conn() as conn:
+        user_row = conn.execute(
+            "SELECT email FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
         rows = conn.execute(
             """
             SELECT * FROM subscriptions
@@ -284,6 +288,25 @@ def get_subscription_summary(user_id: str) -> dict[str, Any]:
         ).fetchone()
 
     clips_used_today = int(usage_row["clips_count"]) if usage_row else 0
+
+    vip_emails = {
+        e.strip().lower()
+        for e in (settings.complimentary_emails or "").split(",")
+        if e.strip()
+    }
+    if user_row and str(user_row["email"]).lower().strip() in vip_emails:
+        return {
+            "has_active_plan": True,
+            "status": "active",
+            "plan_id": "owner-complimentary",
+            "plan_name": "Owner Pass (Free)",
+            "expires_at": "2099-12-31T23:59:59+00:00",
+            "days_remaining": 36500,
+            "clips_used_today": clips_used_today,
+            "daily_clip_limit": max(fair_use["daily_clip_limit"], 9999),
+            "max_clip_duration_seconds": max(fair_use["max_clip_duration_seconds"], 3600),
+        }
+
     latest = dict(rows[0]) if rows else None
 
     if not latest:

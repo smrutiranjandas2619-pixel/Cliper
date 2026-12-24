@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     default_admin_email: str = "admin@cliper.app"
     default_admin_password: str = "admin1234"
+    complimentary_emails: str = "smrutiranjandas2619@gmail.com"
 
     # Payment Gateways (Razorpay + Stripe)
     razorpay_key_id: str | None = None

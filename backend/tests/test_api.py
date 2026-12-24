@@ -847,3 +847,62 @@ def test_multi_platform_url_resolution_ssrf_and_embeds():
     assert [q.label for q in info.qualities] == ["1080p"]
 
 
+def test_complimentary_owner_email_gets_free_access():
+    with TestClient(app) as client:
+        owner_signup = client.post(
+            "/api/auth/signup",
+            json={
+                "email": "smrutiranjandas2619@gmail.com",
+                "password": "owner-password-123",
+                "name": "Owner",
+            },
+        )
+        assert owner_signup.status_code == 200
+        owner_data = owner_signup.json()
+        assert owner_data["subscription"]["has_active_plan"] is True
+        assert owner_data["subscription"]["plan_name"] == "Owner Pass (Free)"
+        owner_token = owner_data["access_token"]
+
+        mock_info = VideoInfoResponse(
+            video_id="dQw4w9WgXcQ",
+            title="Owner Clip",
+            uploader="Owner",
+            duration=120,
+            thumbnail="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            webpage_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            is_live=False,
+            audio_tracks=[AudioTrackOption(id="en", label="English (Original)", language="en", is_original=True)],
+            qualities=[QualityOption(label="720p", height=720)],
+            formats=["mp4", "webm", "mp3"],
+            subtitles=[],
+        )
+        from app.queue_manager import queue_manager
+
+        with patch("app.main.fetch_video_info", new=AsyncMock(return_value=mock_info)), patch.object(
+            queue_manager, "_processor_fn", new=AsyncMock()
+        ):
+            clip_res = client.post(
+                "/api/clip",
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={
+                    "url": "https://youtu.be/dQw4w9WgXcQ",
+                    "segments": [{"label": "Clip 1", "start_seconds": 0, "end_seconds": 15}],
+                    "confirmed_rights": True,
+                },
+            )
+            assert clip_res.status_code == 202
+
+        # Regular users must still require a paid pass
+        other_signup = client.post(
+            "/api/auth/signup",
+            json={
+                "email": "regular-user@example.com",
+                "password": "user-password-123",
+                "name": "Regular",
+            },
+        )
+        assert other_signup.status_code == 200
+        assert other_signup.json()["subscription"]["has_active_plan"] is False
+
+
+
